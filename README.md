@@ -5,6 +5,30 @@ Terminal screensaver: endless random patterns with minimal CPU usage.
 Pure C11, **zero dependencies** (POSIX + ANSI escapes). No ncurses, no
 external libraries. Builds on macOS (clang) and Linux (gcc/clang).
 
+## Install
+
+Prebuilt binaries for `darwin-arm64`, `linux-amd64`, and `linux-arm64` are
+available on the [Releases](https://github.com/newuni/termsaver/releases/latest) page.
+
+```sh
+# Pick your target: darwin-arm64, linux-amd64, or linux-arm64
+TARGET=darwin-arm64
+
+curl -fsSLO "https://github.com/newuni/termsaver/releases/latest/download/termsaver-$TARGET.tar.gz"
+tar -xzf "termsaver-$TARGET.tar.gz"
+mkdir -p "$HOME/.local/bin"
+mv termsaver "$HOME/.local/bin/"
+```
+
+Optional checksum verification:
+
+```sh
+curl -fsSLO "https://github.com/newuni/termsaver/releases/latest/download/SHA256SUMS.txt"
+grep "termsaver-$TARGET.tar.gz" SHA256SUMS.txt | shasum -a 256 -c -  # Linux: sha256sum -c -
+```
+
+Make sure `$HOME/.local/bin` is in your `PATH`.
+
 ## Build and run
 
 ```sh
