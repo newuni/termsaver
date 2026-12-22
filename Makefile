@@ -17,6 +17,10 @@ test: termsaver test/unit
 	./test/unit
 	$(PYTHON) test/smoke.py ./termsaver
 
+# Aparte de test: el resultado depende de la carga y de la máquina.
+bench: termsaver
+	$(PYTHON) test/bench.py ./termsaver
+
 install: termsaver
 	install -d $(DESTDIR)$(BINDIR)
 	install -m 0755 termsaver $(DESTDIR)$(BINDIR)/termsaver
@@ -24,4 +28,4 @@ install: termsaver
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/termsaver
 
-.PHONY: clean test install uninstall
+.PHONY: clean test bench install uninstall

@@ -18,6 +18,8 @@ static int failures;
 
 static void start(int m, int w, int h)
 {
+    memset(cur_v, 0, sizeof cur_v); /* sin restos de un tamaño mayor */
+    memset(cur_c, 0, sizeof cur_c);
     W = w;
     H = h;
     mode_init(m);
@@ -81,7 +83,6 @@ static void test_all_modes(void)
         for (mono = 0; mono < 2; mono++) {
             for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
                 int seen = 0;
-                clear_current();
                 start(m, sizes[i][0], sizes[i][1]);
                 for (int f = 0; f < 100; f++) {
                     frame(m);
@@ -93,6 +94,92 @@ static void test_all_modes(void)
         }
     }
     mono = 0;
+}
+
+/* Terminal mínimo: aplica outbuf sobre una pantalla de glifo y color. */
+static struct { char s[4]; int color; } screen[MAXH][MAXW];
+
+static void screen_apply(void)
+{
+    static int color;
+    int x = 0, y = 0;
+    for (size_t i = 0; i < outlen;) {
+        if (outbuf[i] == '\033') {
+            int arg[3] = { 0, 0, 0 }, n = 0;
+            for (i += 2; outbuf[i] >= '0' && outbuf[i] <= ';'; i++) {
+                if (outbuf[i] == ';')
+                    n++;
+                else
+                    arg[n] = arg[n] * 10 + outbuf[i] - '0';
+            }
+            char op = outbuf[i++];
+            if (op == 'H') {
+                y = arg[0] - 1;
+                x = arg[1] - 1;
+            } else if (op == 'G') {
+                x = arg[0] - 1;
+            } else if (op == 'm') {
+                color = arg[2];
+            } else if (op == 'J') {
+                memset(screen, 0, sizeof screen);
+            }
+            continue;
+        }
+        size_t len = 1;
+        while (i + len < outlen && (outbuf[i + len] & 0xC0) == 0x80)
+            len++;
+        CHECK(x >= 0 && x < W && y >= 0 && y < H && len < 4,
+              "render escribe en %d,%d", x, y);
+        memset(screen[y][x].s, 0, 4);
+        memcpy(screen[y][x].s, outbuf + i, len);
+        screen[y][x].color = color;
+        /* Tras un glifo no ASCII la columna es dudosa: si el render no
+         * recoloca el cursor, la siguiente celda caerá mal. */
+        x += len == 1 ? 1 : MAXW;
+        i += len;
+    }
+    outlen = 0;
+}
+
+/* Lo que se ve tras los diffs debe ser siempre el frame actual. */
+static void test_render(void)
+{
+    for (int m = 0; m < MODE_COUNT; m++) {
+        int bad = 0;
+        start(m, 90, 30);
+        outlen = 0;
+        force_repaint();
+        for (int f = 0; f < 120; f++) {
+            frame(m);
+            render_diff();
+            screen_apply();
+            for (int y = 0; y < H; y++) {
+                for (int x = 0; x < W; x++) {
+                    uint8_t v = cur_v[y][x];
+                    if (x == W - 1 && y == H - 1)
+                        continue;
+                    const char *s = screen[y][x].s[0] ? screen[y][x].s : " ";
+                    bad += strcmp(s, glyph_tab[v].s) != 0 ||
+                           (v && screen[y][x].color != cell_color(v, cur_c[y][x]));
+                }
+            }
+        }
+        CHECK(bad == 0, "%s: %d celdas mal pintadas", mode_names[m], bad);
+    }
+}
+
+/* Con frames caros, la pausa mantiene la CPU dentro del presupuesto. */
+static void test_governor(void)
+{
+    frame_cost = 0.0;
+    CHECK(frame_interval(1000, 83000000) == 83000000, "frena sin necesidad");
+    double cpu = 0.0, wall = 0.0;
+    for (int i = 0; i < 2000; i++) {
+        int64_t cost = 1000000 + (int64_t)RND(3000000);
+        cpu += (double)cost;
+        wall += (double)frame_interval(cost, 83000000);
+    }
+    CHECK(cpu / wall < 0.0045, "regulador: %.2f%% de CPU", 100.0 * cpu / wall);
 }
 
 static void test_trig(void)
@@ -223,7 +310,10 @@ static void test_ant(void)
 int main(void)
 {
     trig_init();
+    glyph_init();
     test_trig();
+    test_render();
+    test_governor();
     test_all_modes();
     test_fireworks();
     test_rain();

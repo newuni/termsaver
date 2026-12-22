@@ -7,7 +7,9 @@
  *   - Doble buffer de celdas (valor+color) y renderer por DIFERENCIAS:
  *     solo se escriben en el tty las celdas que cambian entre frames.
  *   - fps bajos y configurables (12 por defecto); el proceso duerme el
- *     resto del frame con nanosleep.
+ *     resto del frame.
+ *   - Un regulador mide la CPU de cada frame y alarga la pausa si hace
+ *     falta, para no pasar nunca de CPU_BUDGET.
  *   - Todo el estado en arrays estáticos: sin malloc por frame.
  *
  * Controles: n cambia al modo siguiente; cualquier otra tecla sale.
@@ -27,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -151,8 +154,10 @@ static uint8_t prev_v[MAXH][MAXW], prev_c[MAXH][MAXW]; /* frame pintado */
 
 static void clear_current(void)
 {
-    memset(cur_v, 0, sizeof cur_v);
-    memset(cur_c, 0, sizeof cur_c);
+    for (int y = 0; y < H; y++) {
+        memset(cur_v[y], 0, (size_t)W);
+        memset(cur_c[y], 0, (size_t)W);
+    }
 }
 
 static const char *cell_glyph(uint8_t v)
@@ -226,26 +231,6 @@ static int cell_color(uint8_t v, uint8_t c)
 static char outbuf[1 << 20];
 static size_t outlen;
 
-static void out_raw(const char *s, size_t n)
-{
-    if (outlen + n >= sizeof outbuf) {
-        fwrite(outbuf, 1, outlen, stdout);
-        outlen = 0;
-    }
-    memcpy(outbuf + outlen, s, n);
-    outlen += n;
-}
-static void out_str(const char *s) { out_raw(s, strlen(s)); }
-static void out_fmt(const char *fmt, ...)
-{
-    char tmp[64];
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
-    va_end(ap);
-    if (n > 0)
-        out_raw(tmp, (size_t)n);
-}
 static void out_flush(void)
 {
     size_t off = 0;
@@ -262,40 +247,95 @@ static void out_flush(void)
     outlen = 0;
 }
 
+static void out_raw(const char *s, size_t n)
+{
+    if (outlen + n > sizeof outbuf)
+        out_flush();
+    memcpy(outbuf + outlen, s, n);
+    outlen += n;
+}
+static void out_str(const char *s) { out_raw(s, strlen(s)); }
+
+/* Secuencia CSI con uno o dos parámetros, sin pasar por printf: el render
+ * emite miles por frame. b < 0 omite el segundo. */
+static void out_csi(const char *prefix, int a, int b, char final)
+{
+    char tmp[32];
+    size_t n = sizeof tmp;
+    tmp[--n] = final;
+    for (int i = 0; i < 2; i++) {
+        int v = i ? a : b;
+        if (v < 0)
+            continue;
+        do {
+            tmp[--n] = (char)('0' + v % 10);
+            v /= 10;
+        } while (v);
+        if (!i)
+            tmp[--n] = ';';
+    }
+    out_raw(prefix, strlen(prefix));
+    out_raw(tmp + n, sizeof tmp - n);
+}
+
 /* ------------------------------------------------------------------ */
 /* Renderer por diferencias                                            */
 /* ------------------------------------------------------------------ */
 static int last_color = -2;
+static struct { char s[4]; uint8_t len; } glyph_tab[256];
+
+static void glyph_init(void)
+{
+    for (int v = 0; v < 256; v++) {
+        char ramp[2] = { v <= RAMP_MAX ? ramp_chars[v] : ' ', 0 };
+        const char *g = v <= RAMP_MAX ? ramp : cell_glyph((uint8_t)v);
+        size_t n = strlen(g);
+        memcpy(glyph_tab[v].s, g, n);
+        glyph_tab[v].len = (uint8_t)n;
+    }
+}
+
+/* Vuelca a outbuf las celdas cuyo aspecto cambia. El cursor solo se recoloca
+ * cuando no está ya en su sitio; tras un glifo no ASCII siempre, porque hay
+ * terminales que lo pintan con doble ancho. */
+static void render_diff(void)
+{
+    for (int y = 0; y < H; y++) {
+        const uint8_t *v = cur_v[y], *c = cur_c[y];
+        uint8_t *pv = prev_v[y], *pc = prev_c[y];
+        if (!memcmp(v, pv, (size_t)W) && !memcmp(c, pc, (size_t)W))
+            continue;
+
+        /* esquina inferior: se omite para evitar scroll por autowrap */
+        int end = y == H - 1 ? W - 1 : W;
+        int pen = -1; /* columna del cursor; -1 = otra fila, -2 = dudosa */
+        for (int x = 0; x < end; x++) {
+            if (v[x] == pv[x] && c[x] == pc[x])
+                continue;
+            int col = cell_color(v[x], c[x]);
+            if (v[x] == pv[x] && col == cell_color(pv[x], pc[x]))
+                continue; /* otro índice, mismo aspecto */
+
+            if (pen == -1)
+                out_csi("\033[", y + 1, x + 1, 'H');
+            else if (pen != x)
+                out_csi("\033[", x + 1, -1, 'G');
+            /* Un blanco se ve igual con cualquier color de texto. */
+            if (v[x] && col != last_color) {
+                out_csi("\033[38;5;", col, -1, 'm');
+                last_color = col;
+            }
+            out_raw(glyph_tab[v[x]].s, glyph_tab[v[x]].len);
+            pen = glyph_tab[v[x]].len == 1 ? x + 1 : -2;
+        }
+        memcpy(pv, v, (size_t)W);
+        memcpy(pc, c, (size_t)W);
+    }
+}
 
 static void render(void)
 {
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
-            if (x == W - 1 && y == H - 1)
-                continue; /* esquina inferior: evita scroll por autowrap */
-            uint8_t v = cur_v[y][x], c = cur_c[y][x];
-            if (v == prev_v[y][x] && c == prev_c[y][x])
-                continue;
-            out_fmt("\033[%d;%dH", y + 1, x + 1);
-            int col = cell_color(v, c);
-            if (col != last_color) {
-                if (col < 0)
-                    out_str("\033[0m");
-                else
-                    out_fmt("\033[38;5;%dm", col);
-                last_color = col;
-            }
-            if (v <= RAMP_MAX) {
-                char ch = v ? ramp_chars[v] : ' ';
-                out_raw(&ch, 1);
-            } else {
-                const char *glyph = cell_glyph(v);
-                out_raw(glyph, strlen(glyph));
-            }
-        }
-    }
-    memcpy(prev_v, cur_v, sizeof cur_v);
-    memcpy(prev_c, cur_c, sizeof cur_c);
+    render_diff();
     out_flush();
 }
 
@@ -315,7 +355,7 @@ static volatile sig_atomic_t resize_flag = 0;
 
 static void on_stop(int sig)  { (void)sig; stop_flag = 1; }
 static void on_winch(int sig) { (void)sig; resize_flag = 1; }
-static void on_alrm(int sig)  { (void)sig; /* solo despierta del nanosleep */ }
+static void on_alrm(int sig)  { (void)sig; /* solo despierta de wait_ns */ }
 
 static struct termios orig_tios;
 static int raw_on = 0;
@@ -718,7 +758,7 @@ static void life_step(void)
     for (int y = 0; y < H; y++) {
         int ym = (y - 1 + H) % H, yp = (y + 1) % H;
         for (int x = 0; x < W; x++) {
-            int xm = (x - 1 + W) % W, xp = (x + 1) % W;
+            int xm = x ? x - 1 : W - 1, xp = x + 1 < W ? x + 1 : 0;
             int n = life_a[ym][xm] + life_a[ym][x] + life_a[ym][xp]
                   + life_a[y][xm]                 + life_a[y][xp]
                   + life_a[yp][xm] + life_a[yp][x] + life_a[yp][xp];
@@ -757,8 +797,10 @@ static void life_step(void)
             }
         }
     }
-    memcpy(life_a, life_b, sizeof life_a);
-    memcpy(life_age_a, life_age_b, sizeof life_age_a);
+    for (int y = 0; y < H; y++) {
+        memcpy(life_a[y], life_b[y], (size_t)W);
+        memcpy(life_age_a[y], life_age_b[y], (size_t)W);
+    }
     life_gen++;
     if (life_cooldown > 0)
         life_cooldown--;
@@ -882,44 +924,47 @@ static void starfield_step(void)
 /* ------------------------------------------------------------------ */
 /* MODO: fire                                                          */
 /* ------------------------------------------------------------------ */
-static uint8_t heat_a[MAXH][MAXW], heat_b[MAXH][MAXW]; /* 0..36 */
+static uint8_t heat[MAXH][MAXW]; /* 0..36 */
 static unsigned long fire_frame;
 static int fire_wind;
 
 static void fire_init(void)
 {
-    memset(heat_a, 0, sizeof heat_a);
-    memset(heat_b, 0, sizeof heat_b);
+    memset(heat, 0, sizeof heat);
     fire_frame = 0;
     fire_wind = 0;
 }
 
 static void fire_step(void)
 {
-    memset(heat_b, 0, sizeof heat_b);
     fire_frame++;
     if (fire_frame % 40 == 1)
         fire_wind = (int)RND(3) - 1;
+
+    /* Propagación Doom: cada celda toma una muestra turbulenta de la fila
+     * inferior, deriva con el viento y pierde energía al ascender. De arriba
+     * abajo, la fila inferior aún guarda el frame anterior: basta un buffer.
+     * Un solo número aleatorio por celda da todos los sorteos. */
+    int y0 = H / 6;
+    for (int y = y0; y < H - 1; y++) {
+        for (int x = 0; x < W; x++) {
+            uint64_t r = xr64() >> 8;
+            int src = x - fire_wind + (int)((r & 0xFFF) * 5 >> 12) - 2;
+            if (src < 0) src += W;
+            else if (src >= W) src -= W;
+            int value = (int)heat[y + 1][src] - (int)(r >> 12 & 3);
+            if ((r >> 14 & 0x3FF) < 51) /* 5 % */
+                value -= (int)((r >> 24 & 0xFFF) * 6 >> 12);
+            heat[y][x] = value > 0 ? (uint8_t)value : 0;
+        }
+    }
 
     /* Línea de combustible: casi continua, pero con huecos que hacen latir
      * la base y evitan una franja blanca uniforme. */
     for (int x = 0; x < W; x++) {
         int fuel = RND(100) < 74 ? 28 + (int)RND(9)
                                  : (int)RND(14);
-        heat_b[H - 1][x] = (uint8_t)fuel;
-    }
-
-    /* Propagación Doom: cada celda toma una muestra turbulenta de la fila
-     * inferior, deriva con el viento y pierde energía al ascender. */
-    int y0 = H / 6;
-    for (int y = y0; y < H - 1; y++) {
-        for (int x = 0; x < W; x++) {
-            int src = (x - fire_wind + (int)RND(5) - 2 + W) % W;
-            int value = (int)heat_a[y + 1][src] - (int)RND(4);
-            if (RND(100) < 5)
-                value -= (int)RND(6);
-            heat_b[y][x] = value > 0 ? (uint8_t)value : 0;
-        }
+        heat[H - 1][x] = (uint8_t)fuel;
     }
 
     /* Brasas ocasionales: nacen por encima de la llama y se propagan hacia
@@ -932,15 +977,14 @@ static void fire_step(void)
             if (RND(100) < 24) {
                 int x = (int)RND(W);
                 int y = y0 + (int)RND(spark_span);
-                heat_b[y][x] = (uint8_t)(14 + RND(15));
+                heat[y][x] = (uint8_t)(14 + RND(15));
             }
         }
     }
 
-    memcpy(heat_a, heat_b, sizeof heat_a);
     for (int y = y0; y < H; y++) {
         for (int x = 0; x < W; x++) {
-            int h = heat_a[y][x];
+            int h = heat[y][x];
             if (h <= 0)
                 continue;
             int v = 1 + h * (RAMP_MAX - 1) / 36;
@@ -1353,18 +1397,18 @@ static void boids_step(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* MODO: torus — toroide 3D con z-buffer y luz direccional             */
+/* MODO: torus — toroide 3D en malla, con z-buffer y luz direccional   */
 /* ------------------------------------------------------------------ */
+/* Rasterizar triángulos cuesta según las celdas cubiertas y no deja
+ * huecos; una nube de puntos necesita muchos más cálculos para lo mismo. */
 #define TORUS_R1 1.0f /* radio del tubo */
 #define TORUS_R2 2.0f /* radio del anillo */
 #define TORUS_K2 5.0f /* distancia a la cámara */
-#define TORUS_THETA_MAX 1024
-#define TORUS_PHI_MAX 1536
+#define TORUS_NTHETA 24
+#define TORUS_NPHI 48
+typedef struct { float x, y, ooz, light; } TorusVertex;
 static float torus_zbuf[MAXH][MAXW];
 static float torus_a, torus_b, torus_k1; /* k1: escala vertical */
-static float torus_st[TORUS_THETA_MAX], torus_ct[TORUS_THETA_MAX];
-static float torus_sp[TORUS_PHI_MAX], torus_cp[TORUS_PHI_MAX];
-static int torus_ntheta, torus_nphi;
 
 static void torus_init(void)
 {
@@ -1376,52 +1420,105 @@ static void torus_init(void)
      * deja el toroide dentro de la pantalla en cualquier orientación. */
     float scale = (float)H < (float)W * 0.5f ? (float)H : (float)W * 0.5f;
     torus_k1 = 0.36f * scale * TORUS_K2 / (TORUS_R1 + TORUS_R2);
+}
 
-    /* Muestreo proporcional al tamaño: sin huecos en terminales grandes y
-     * sin trabajo de más en los pequeños. */
-    float cols = 2.0f * torus_k1;
-    torus_ntheta = clampi((int)(cols * 3.2f), 64, TORUS_THETA_MAX);
-    torus_nphi = clampi((int)(cols * 4.8f), 128, TORUS_PHI_MAX);
-    for (int i = 0; i < torus_ntheta; i++) {
-        float a = (float)i * 256.0f / (float)torus_ntheta;
-        torus_st[i] = lerp_sin(a);
-        torus_ct[i] = lerp_sin(a + 64.0f);
+static int ceil_int(float v)
+{
+    int i = (int)v;
+    return (float)i < v ? i + 1 : i;
+}
+
+static void torus_triangle(const TorusVertex *a, const TorusVertex *b,
+                           const TorusVertex *c)
+{
+    float abx = b->x - a->x, aby = b->y - a->y;
+    float acx = c->x - a->x, acy = c->y - a->y;
+    float area = abx * acy - aby * acx;
+    if (area <= 1e-6f)
+        return; /* de espaldas a la cámara, o degenerado */
+
+    /* Gradientes de profundidad y luz, lineales en pantalla. */
+    float inv = 1.0f / area;
+    float abz = b->ooz - a->ooz, acz = c->ooz - a->ooz;
+    float abl = b->light - a->light, acl = c->light - a->light;
+    float zx = (abz * acy - acz * aby) * inv, zy = (acz * abx - abz * acx) * inv;
+    float lx = (abl * acy - acl * aby) * inv, ly = (acl * abx - abl * acx) * inv;
+
+    const TorusVertex *v[3] = { a, b, c };
+    float top = a->y, bottom = a->y;
+    for (int i = 1; i < 3; i++) {
+        if (v[i]->y < top) top = v[i]->y;
+        if (v[i]->y > bottom) bottom = v[i]->y;
     }
-    for (int i = 0; i < torus_nphi; i++) {
-        float a = (float)i * 256.0f / (float)torus_nphi;
-        torus_sp[i] = lerp_sin(a);
-        torus_cp[i] = lerp_sin(a + 64.0f);
+    int y0 = clampi(ceil_int(top), 0, H), y1 = clampi(ceil_int(bottom), 0, H);
+    for (int y = y0; y < y1; y++) {
+        /* Tramo horizontal: cruce de la fila con las aristas. */
+        float left = (float)W, right = -1.0f, fy = (float)y;
+        for (int i = 0; i < 3; i++) {
+            const TorusVertex *p = v[i], *q = v[(i + 1) % 3];
+            if ((p->y <= fy) == (q->y <= fy))
+                continue;
+            float x = p->x + (fy - p->y) * (q->x - p->x) / (q->y - p->y);
+            if (x < left) left = x;
+            if (x > right) right = x;
+        }
+        int x0 = clampi(ceil_int(left), 0, W), x1 = clampi(ceil_int(right), 0, W);
+        float z = a->ooz + ((float)x0 - a->x) * zx + (fy - a->y) * zy;
+        float l = a->light + ((float)x0 - a->x) * lx + (fy - a->y) * ly;
+        for (int x = x0; x < x1; x++, z += zx, l += lx) {
+            if (z <= torus_zbuf[y][x])
+                continue;
+            torus_zbuf[y][x] = z;
+            int level = l > 0.0f ? clampi((int)(l * 8.0f), 1, 11) : 0;
+            cur_v[y][x] = (uint8_t)(TORUS_GLYPH_BASE + level);
+            cur_c[y][x] = (uint8_t)(COLOR_TORUS_BASE + level);
+        }
     }
 }
 
 static void torus_step(void)
 {
+    static TorusVertex mesh[TORUS_NTHETA][TORUS_NPHI];
+    float sin_phi[TORUS_NPHI], cos_phi[TORUS_NPHI];
+
     for (int y = 0; y < H; y++)
         memset(torus_zbuf[y], 0, (size_t)W * sizeof torus_zbuf[y][0]);
 
     float sa = lut_sin((int)torus_a), ca = lut_cos((int)torus_a);
     float sb = lut_sin((int)torus_b), cb = lut_cos((int)torus_b);
 
-    for (int t = 0; t < torus_ntheta; t++) {
-        float st = torus_st[t], ct = torus_ct[t];
+    for (int p = 0; p < TORUS_NPHI; p++) {
+        float phi = (float)p * 256.0f / TORUS_NPHI;
+        sin_phi[p] = lerp_sin(phi);
+        cos_phi[p] = lerp_sin(phi + 64.0f);
+    }
+    for (int t = 0; t < TORUS_NTHETA; t++) {
+        float theta = (float)t * 256.0f / TORUS_NTHETA;
+        float st = lerp_sin(theta), ct = lerp_sin(theta + 64.0f);
         float ring = TORUS_R2 + TORUS_R1 * ct, tube = TORUS_R1 * st;
-        for (int p = 0; p < torus_nphi; p++) {
-            float sp = torus_sp[p], cp = torus_cp[p];
+        for (int p = 0; p < TORUS_NPHI; p++) {
+            float sp = sin_phi[p], cp = cos_phi[p];
             float x = ring * (cb * cp + sa * sb * sp) - tube * ca * sb;
             float y = ring * (sb * cp - sa * cb * sp) + tube * ca * cb;
             float z = ca * ring * sp + tube * sa;
             float ooz = 1.0f / (TORUS_K2 + z);
-            int px = (int)((float)W * 0.5f + 2.0f * torus_k1 * ooz * x);
-            int py = (int)((float)H * 0.5f - torus_k1 * ooz * y);
-            if (px < 0 || px >= W || py < 0 || py >= H ||
-                ooz <= torus_zbuf[py][px])
-                continue;
-            torus_zbuf[py][px] = ooz;
-            /* normal · (0, 1, -1): luz desde arriba y desde la cámara */
-            float light = cp * ct * sb - ca * ct * sp - sa * st +
-                          cb * (ca * st - ct * sa * sp);
-            int level = light > 0.0f ? clampi((int)(light * 8.0f), 1, 11) : 0;
-            plot(px, py, TORUS_GLYPH_BASE + level, COLOR_TORUS_BASE + level);
+            mesh[t][p] = (TorusVertex){
+                (float)W * 0.5f + 2.0f * torus_k1 * ooz * x,
+                (float)H * 0.5f - torus_k1 * ooz * y,
+                ooz,
+                /* normal · (0, 1, -1): luz desde arriba y desde la cámara */
+                cp * ct * sb - ca * ct * sp - sa * st +
+                    cb * (ca * st - ct * sa * sp)
+            };
+        }
+    }
+
+    for (int t = 0; t < TORUS_NTHETA; t++) {
+        const TorusVertex *r0 = mesh[t], *r1 = mesh[(t + 1) % TORUS_NTHETA];
+        for (int p = 0; p < TORUS_NPHI; p++) {
+            int q = (p + 1) % TORUS_NPHI;
+            torus_triangle(&r0[p], &r1[p], &r1[q]);
+            torus_triangle(&r0[p], &r1[q], &r0[q]);
         }
     }
 
@@ -1550,6 +1647,47 @@ static void mode_step(int m)
 }
 
 /* ------------------------------------------------------------------ */
+/* Ritmo: fps máximos y presupuesto de CPU                             */
+/* ------------------------------------------------------------------ */
+#define CPU_BUDGET 0.004 /* fracción de un núcleo */
+
+static int64_t clock_ns(clockid_t id)
+{
+    struct timespec t;
+    clock_gettime(id, &t);
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+static double frame_cost; /* media móvil de CPU por frame, en ns; 0 = sin datos */
+
+/* Intervalo hasta el próximo frame: el de los fps pedidos o, si los frames
+ * salen caros, el que mantiene la media dentro del presupuesto. */
+static int64_t frame_interval(int64_t cpu_ns, int64_t frame_ns)
+{
+    if (frame_cost <= 0.0)
+        frame_cost = (double)cpu_ns;
+    /* Sube rápido y baja despacio: así no se retrasa cuando la escena crece. */
+    double diff = (double)cpu_ns - frame_cost;
+    frame_cost += diff / (diff > 0.0 ? 4.0 : 16.0);
+    int64_t budget_ns = (int64_t)(frame_cost / CPU_BUDGET);
+    return budget_ns > frame_ns ? budget_ns : frame_ns;
+}
+
+/* Duerme hasta que pase ns, llegue una señal o haya una tecla (devuelve 1). */
+static int wait_ns(int64_t ns, int watch_keys)
+{
+    if (ns <= 0)
+        return 0;
+    struct timespec ts = { (time_t)(ns / 1000000000), (long)(ns % 1000000000) };
+    fd_set in;
+    FD_ZERO(&in);
+    if (watch_keys)
+        FD_SET(STDIN_FILENO, &in);
+    return pselect(watch_keys ? STDIN_FILENO + 1 : 0, watch_keys ? &in : NULL,
+                   NULL, NULL, &ts, NULL) > 0;
+}
+
+/* ------------------------------------------------------------------ */
 static void usage(const char *argv0)
 {
     printf("termsaver — screensaver de terminal (figuras aleatorias infinitas)\n"
@@ -1559,7 +1697,8 @@ static void usage(const char *argv0)
            "  -m, --mode   pipes | matrix | maze | life | starfield | fire |\n"
            "               fireworks | rain | boids | torus | ant |\n"
            "               random | cycle   (por defecto: random; cycle rota cada 90s)\n"
-           "  -f, --fps    frames por segundo, 1..60 (por defecto: 12)\n"
+           "  -f, --fps    frames por segundo máximos, 1..60 (por defecto: 12); bajan\n"
+           "               solos si hace falta para no pasar del 0,5 %% de CPU\n"
            "      --mono   escala de grises en lugar de color\n"
            "  -h, --help   esta ayuda\n"
            "\n"
@@ -1602,6 +1741,7 @@ int main(int argc, char **argv)
 
     rng_state ^= (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32);
     trig_init();
+    glyph_init();
 
     get_size();
     if (mode == M_RANDOM)
@@ -1627,21 +1767,24 @@ int main(int argc, char **argv)
     struct timespec t_mode;
     clock_gettime(CLOCK_MONOTONIC, &t_mode);
 
-    const long frame_ns = 1000000000L / fps;
+    const int64_t frame_ns = 1000000000 / fps;
+    int64_t cpu_mark = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+    int watch_keys = raw_on, key_ready = 0;
+    int first_frame = 1; /* repinta todo: no cuenta para la media */
 
     /* alarm de un solo disparo: si stdin no es un tty (pipes/redirect),
      * las señales de terminación se atienden como muy tarde en 1 s. */
     alarm(1);
 
     while (!stop_flag) {
-        struct timespec t0;
-        clock_gettime(CLOCK_MONOTONIC, &t0);
+        int64_t started = clock_ns(CLOCK_MONOTONIC);
 
         if (resize_flag) {
             resize_flag = 0;
             get_size();
             force_repaint();
             mode_init(active);
+            first_frame = 1;
         }
 
         if (cycling) {
@@ -1652,6 +1795,7 @@ int main(int argc, char **argv)
                 active = (active + 1) % MODE_COUNT;
                 force_repaint();
                 mode_init(active);
+                first_frame = 1;
             }
         }
 
@@ -1666,7 +1810,9 @@ int main(int argc, char **argv)
         if (raw_on) {
             char ch;
             int mode_changed = 0;
+            int got_key = 0;
             while (read(STDIN_FILENO, &ch, 1) > 0) {
+                got_key = 1;
                 if (ch == 'n') {
                     active = (active + 1) % MODE_COUNT;
                     mode_changed = 1;
@@ -1674,27 +1820,37 @@ int main(int argc, char **argv)
                     stop_flag = 1;
                 }
             }
+            /* Listo para leer pero sin datos: el terminal se ha cerrado.
+             * Sin esto, cada espera volvería al instante. */
+            if (key_ready && !got_key)
+                watch_keys = 0;
+            key_ready = 0;
             if (mode_changed && !stop_flag) {
                 force_repaint();
                 mode_init(active);
+                first_frame = 1;
                 if (cycling)
                     clock_gettime(CLOCK_MONOTONIC, &t_mode);
+                continue; /* el modo nuevo aparece sin esperar */
             }
         }
 
         if (stop_flag)
             break;
 
-        /* Duerme el resto del frame; se despierta antes ante SIGWINCH
-         * (resize) o cualquier otra señal. */
-        struct timespec t1;
-        clock_gettime(CLOCK_MONOTONIC, &t1);
-        long elapsed = (t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec);
-        long remain = frame_ns - elapsed;
-        if (remain > 0) {
-            struct timespec ts = { remain / 1000000000L, remain % 1000000000L };
-            nanosleep(&ts, NULL);
-        }
+        int64_t cpu_now = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+        int64_t interval = frame_ns;
+        if (first_frame)
+            frame_cost = 0.0;
+        else
+            interval = frame_interval(cpu_now - cpu_mark, frame_ns);
+        cpu_mark = cpu_now;
+        first_frame = 0;
+
+        /* Duerme el resto del frame; se despierta antes ante una tecla,
+         * SIGWINCH (resize) o cualquier otra señal. */
+        key_ready = wait_ns(started + interval - clock_ns(CLOCK_MONOTONIC),
+                            watch_keys);
     }
 
     term_restore();

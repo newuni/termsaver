@@ -85,18 +85,23 @@ that opens your terminal with `termsaver` in fullscreen.
 ```
 -m, --mode   pipes | matrix | maze | life | starfield | fire |
              fireworks | rain | boids | torus | ant | random | cycle
--f, --fps    frames per second, 1..60 (default: 12)
+-f, --fps    maximum frames per second, 1..60 (default: 12)
     --mono   grayscale instead of color
 -h, --help   help
 ```
 
 ## Why it's so lightweight
 
+- **CPU budget**: the program measures its own CPU time per frame and
+  stretches the pause between frames to stay below **0.5% of one core**, in
+  every mode and at any terminal size. On very large terminals the heaviest
+  modes (`life`, `fire`, `torus`) slow down instead of using more CPU.
 - **Diff-based renderer**: double-buffered `(value, color)` cells; each
-  frame writes only changed cells to the tty. On stable scenes, output
-  bandwidth approaches zero.
-- **Low, configurable FPS**: 12 fps by default; the process sleeps for
-  the rest of each frame using `nanosleep`. When idle, it uses ~0% CPU.
+  frame writes only the cells that look different, and moves the cursor only
+  when it is not already in place. On stable scenes, output bandwidth
+  approaches zero.
+- **Low, configurable FPS**: 12 fps at most by default; the process sleeps
+  for the rest of each frame and wakes up at once when a key is pressed.
 - **No dynamic allocation in the loop**: all state lives in static
   arrays; no per-frame `malloc` and no fragmentation.
 - **Direct ANSI**: cursor positioning and 256 colors without ncurses —
@@ -105,6 +110,7 @@ that opens your terminal with `termsaver` in fullscreen.
 Measure it with:
 
 ```sh
+make bench                       # CPU of every mode, fails above 0.5%
 top -pid $(pgrep termsaver)      # macOS
 top -p $(pgrep termsaver)        # Linux
 ```
