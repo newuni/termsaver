@@ -1,0 +1,66 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ matrix.artifact }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            artifact: darwin-arm64
+          - runner: ubuntu-latest
+            artifact: linux-amd64
+          - runner: ubuntu-24.04-arm
+            artifact: linux-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make clean && make
+      - name: Test
+        run: make test
+      - name: Package
+        run: |
+          mkdir -p dist
+          tar -czf "dist/termsaver-${{ matrix.artifact }}.tar.gz" termsaver
+      - uses: actions/upload-artifact@v4
+        with:
+          name: termsaver-${{ matrix.artifact }}
+          path: dist/termsaver-${{ matrix.artifact }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum termsaver-*.tar.gz > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: |
+            dist/termsaver-*.tar.gz
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
+          fail_on_unmatched_files: true
