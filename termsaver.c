@@ -72,6 +72,9 @@ static const char ramp_chars[] = " .:-=+*#%@"; /* índice 0 = blank */
 #define BOIDS_GLYPH_BASE 128
 #define TORUS_GLYPH_BASE 144
 #define ANT_GLYPH_BASE 160
+#define SLIME_GLYPH_BASE 176
+#define FIREFLY_GLYPH_BASE 192
+#define JELLY_GLYPH_BASE 208
 #define COLOR_STAR_DIM 6
 #define COLOR_STAR_BRIGHT 7
 #define COLOR_PIPE_BASE 8
@@ -86,7 +89,12 @@ static const char ramp_chars[] = " .:-=+*#%@"; /* índice 0 = blank */
 #define COLOR_BOIDS_BASE (COLOR_RAIN_BASE + 8)    /* 3 cabezas + 3 estelas */
 #define COLOR_TORUS_BASE (COLOR_BOIDS_BASE + 6)   /* rampa de 12 */
 #define COLOR_ANT_BASE (COLOR_TORUS_BASE + 12)    /* 4 rastros + 4 cabezas */
-#define COLOR_EXT_END (COLOR_ANT_BASE + 8)
+#define COLOR_SLIME_BASE (COLOR_ANT_BASE + 8)     /* rampa de 7 */
+#define COLOR_FIREFLY_BASE (COLOR_SLIME_BASE + 7) /* de destello a apagada */
+#define COLOR_GRASS_BASE (COLOR_FIREFLY_BASE + 6) /* 4 según la luz */
+#define COLOR_JELLY_BASE (COLOR_GRASS_BASE + 4)   /* 5 familias x 3 tonos */
+#define COLOR_PLANKTON_BASE (COLOR_JELLY_BASE + 15)
+#define COLOR_EXT_END (COLOR_PLANKTON_BASE + 2)
 
 /* Máscaras de conexión: derecha=1, abajo=2, izquierda=4, arriba=8. */
 static const char *const pipe_glyphs[16] = {
@@ -119,6 +127,14 @@ static const char *const torus_glyphs[12] = {
     ".", ",", "-", "~", ":", ";", "=", "!", "*", "#", "$", "@"
 };
 static const char *const ant_glyphs[5] = { "▪", "▲", "▶", "▼", "◀" };
+static const char *const slime_glyphs[7] = { ".", ":", "c", "o", "O", "8", "@" };
+/* Destello y rescoldo (0..3); puntas (4..6) y tallo (7) de la hierba. */
+static const char *const firefly_glyphs[8] = {
+    "✦", "*", "+", "·", "/", "\\", "|", "|"
+};
+static const char *const jelly_glyphs[9] = {
+    "|", "(", ")", "/", "\\", "-", "v", "w", "·"
+};
 static const int pipe_colors[6] = { 196, 46, 226, 33, 201, 51 };
 static const int matrix_colors[4] = { 22, 34, 46, 231 };
 static const int life_colors[4] = { 24, 33, 51, 231 };
@@ -143,7 +159,20 @@ static const uint8_t ext_palette[COLOR_EXT_END - COLOR_EXT_BASE][2] = {
     { 44, 248}, { 51, 250}, { 87, 252}, {123, 253}, {159, 254}, {231, 255},
     /* hormigas: rastros y cabezas */
     { 39, 242}, { 42, 245}, {214, 248}, {205, 251},
-    {123, 255}, {120, 255}, {228, 255}, {219, 255}
+    {123, 255}, {120, 255}, {228, 255}, {219, 255},
+    /* moho: de rastro tenue a vena */
+    { 22, 235}, { 28, 238}, { 64, 241}, {106, 244}, {148, 248}, {190, 252},
+    {228, 255},
+    /* luciérnagas: destello, brillo, rescoldo, halo, casi apagada, apagada */
+    {230, 255}, {227, 252}, {184, 247}, {100, 242}, { 58, 238}, {237, 235},
+    /* hierba: a oscuras e iluminada */
+    { 22, 234}, { 28, 237}, { 64, 240}, {106, 244},
+    /* medusas: brillo, cuerpo y fondo en rosa, cian, violeta, ámbar, verde */
+    {225, 255}, {212, 249}, { 96, 241}, {195, 255}, { 80, 249}, { 30, 241},
+    {189, 255}, {141, 249}, { 61, 241}, {230, 255}, {215, 249}, {130, 241},
+    {194, 255}, { 79, 249}, { 29, 241},
+    /* plancton */
+    { 24, 236}, { 60, 239}
 };
 
 static int W = 80, H = 24;
@@ -182,6 +211,12 @@ static const char *cell_glyph(uint8_t v)
         return torus_glyphs[v - TORUS_GLYPH_BASE];
     if (v >= ANT_GLYPH_BASE && v < ANT_GLYPH_BASE + 5)
         return ant_glyphs[v - ANT_GLYPH_BASE];
+    if (v >= SLIME_GLYPH_BASE && v < SLIME_GLYPH_BASE + 7)
+        return slime_glyphs[v - SLIME_GLYPH_BASE];
+    if (v >= FIREFLY_GLYPH_BASE && v < FIREFLY_GLYPH_BASE + 8)
+        return firefly_glyphs[v - FIREFLY_GLYPH_BASE];
+    if (v >= JELLY_GLYPH_BASE && v < JELLY_GLYPH_BASE + 9)
+        return jelly_glyphs[v - JELLY_GLYPH_BASE];
     return "?";
 }
 
@@ -1595,16 +1630,544 @@ static void ant_step(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* MODO: slime — moho Physarum que teje redes                          */
+/* ------------------------------------------------------------------ */
+/* Cada célula huele el rastro en tres puntos por delante, gira hacia el
+ * más intenso, avanza y deja más rastro; este se difumina y evapora. */
+typedef struct { float x, y; uint8_t heading; } SlimeCell;
+#define SLIME_MAX 8000
+#define SLIME_FOOD_MAX 12
+#define SLIME_LEVELS 7
+#define SLIME_SATURATION 4.0f
+#define SLIME_CROWDED 4.5f
+static SlimeCell slime[SLIME_MAX];
+/* Rejilla con un marco de ceros para difuminar sin comprobar bordes. */
+static float slime_grid[2][MAXH + 2][MAXW + 2];
+static float (*slime_trail)[MAXW + 2], (*slime_next)[MAXW + 2];
+static uint8_t slime_level[MAXH][MAXW];
+static int slime_food[SLIME_FOOD_MAX][2];
+static int slime_count, slime_food_count;
+static unsigned long slime_frame;
+
+static void slime_place_food(int i)
+{
+    slime_food[i][0] = (int)RND(W);
+    slime_food[i][1] = (int)RND(H);
+}
+
+static void slime_init(void)
+{
+    clear_current();
+    memset(slime_grid, 0, sizeof slime_grid);
+    memset(slime_level, 0, sizeof slime_level);
+    slime_trail = slime_grid[0];
+    slime_next = slime_grid[1];
+    slime_frame = 0;
+    slime_count = clampi(W * H / 9, 40, SLIME_MAX);
+    slime_food_count = clampi(3 + W * H / 1500, 3, SLIME_FOOD_MAX);
+    for (int i = 0; i < slime_food_count; i++)
+        slime_place_food(i);
+
+    /* Brota de un disco central, cada célula mirando hacia fuera. */
+    float radius = 0.35f * ((float)H < (float)W * 0.5f ? (float)H
+                                                       : (float)W * 0.5f);
+    for (int i = 0; i < slime_count; i++) {
+        SlimeCell *s = &slime[i];
+        float r = radius * fast_sqrt(rndf());
+        s->heading = (uint8_t)RND(256);
+        s->x = (float)W * 0.5f + lut_cos(s->heading) * r * 2.0f;
+        s->y = (float)H * 0.5f + lut_sin(s->heading) * r;
+    }
+}
+
+static float wrapf(float v, float size)
+{
+    if (v < 0.0f)
+        v += size;
+    /* La suma puede redondear justo a size. */
+    return v >= size ? v - size : v;
+}
+
+static float slime_smell(const SlimeCell *s, int angle)
+{
+    float x = s->x + lut_cos(angle) * 7.0f;
+    float y = s->y + lut_sin(angle) * 3.5f;
+    if (x < 0.0f || x >= (float)W || y < 0.0f || y >= (float)H)
+        return -1.0f;
+    /* El olfato se satura: si no, una sola vena acabaría con todas. */
+    float smell = slime_trail[(int)y + 1][(int)x + 1];
+    return smell < SLIME_SATURATION ? smell : SLIME_SATURATION;
+}
+
+static void slime_step(void)
+{
+    static const float thresholds[SLIME_LEVELS] = {
+        0.9f, 1.7f, 2.9f, 4.6f, 7.0f, 10.5f, 16.0f
+    };
+
+    /* La comida cambia de sitio y obliga a la red a reorganizarse. */
+    if (++slime_frame % 120 == 0)
+        slime_place_food((int)RND(slime_food_count));
+    for (int i = 0; i < slime_food_count; i++)
+        slime_trail[slime_food[i][1] + 1][slime_food[i][0] + 1] += 12.0f;
+
+    for (int i = 0; i < slime_count; i++) {
+        SlimeCell *s = &slime[i];
+        /* Mueren, sobre todo donde hay demasiadas, y brotan en otro sitio.
+         * Así la red se renueva en vez de acabar en cuatro líneas rectas. */
+        float here = slime_trail[(int)s->y + 1][(int)s->x + 1];
+        if (RND(here > SLIME_CROWDED ? 25 : 250) == 0) {
+            s->x = rndf() * (float)W;
+            s->y = rndf() * (float)H;
+        }
+        float ahead = slime_smell(s, s->heading);
+        float left = slime_smell(s, s->heading - 24);
+        float right = slime_smell(s, s->heading + 24);
+        int turn = 16 + (int)RND(12);
+        if (ahead < left && ahead < right)
+            s->heading = (uint8_t)(s->heading + (RND(2) ? turn : -turn));
+        else if (left > ahead)
+            s->heading = (uint8_t)(s->heading - turn);
+        else if (right > ahead)
+            s->heading = (uint8_t)(s->heading + turn);
+        float x = s->x + lut_cos(s->heading) * 1.1f;
+        float y = s->y + lut_sin(s->heading) * 0.55f;
+        if (x < 0.0f || x >= (float)W || y < 0.0f || y >= (float)H) {
+            s->heading = (uint8_t)RND(256);
+            continue;
+        }
+        s->x = x;
+        s->y = y;
+        slime_trail[(int)s->y + 1][(int)s->x + 1] += 1.0f;
+    }
+
+    for (int y = 1; y <= H; y++) {
+        const float *up = slime_trail[y - 1], *mid = slime_trail[y];
+        const float *down = slime_trail[y + 1];
+        float *out = slime_next[y];
+        /* Más difusión en horizontal: una celda es el doble de alta. */
+        for (int x = 1; x <= W; x++)
+            out[x] = 0.89f * (0.64f * mid[x] + 0.12f * (mid[x - 1] + mid[x + 1]) +
+                              0.06f * (up[x] + down[x]));
+    }
+    float (*swap)[MAXW + 2] = slime_trail;
+    slime_trail = slime_next;
+    slime_next = swap;
+
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            /* Con histéresis: sin ella, las celdas en el límite entre dos
+             * niveles parpadearían en cada frame. */
+            float t = slime_trail[y + 1][x + 1];
+            int level = slime_level[y][x];
+            while (level < SLIME_LEVELS && t >= thresholds[level])
+                level++;
+            while (level > 0 && t < thresholds[level - 1] * 0.75f)
+                level--;
+            slime_level[y][x] = (uint8_t)level;
+            if (level) {
+                cur_v[y][x] = (uint8_t)(SLIME_GLYPH_BASE + level - 1);
+                cur_c[y][x] = (uint8_t)(COLOR_SLIME_BASE + level - 1);
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* MODO: fireflies — luciérnagas que acaban latiendo a la vez          */
+/* ------------------------------------------------------------------ */
+/* Osciladores acoplados por pulsos: ver un destello cercano adelanta el
+ * propio. El orden surge solo; al alcanzarlo, un susto lo deshace. */
+typedef struct { float x, y, phase, rate; uint8_t heading, age; } Firefly;
+#define NFIREFLIES 240
+#define FIREFLY_PULL 0.35f  /* más = se sincronizan antes */
+#define FIREFLY_DARK 9      /* frames que tarda en apagarse */
+#define GRASS_MAX 5
+static Firefly fireflies[NFIREFLIES];
+static uint8_t grass_height[MAXW], grass_blade[MAXW], grass_light[MAXW];
+static int firefly_count, firefly_calm, firefly_scare;
+static float firefly_reach; /* columnas a las que se ve un destello */
+static float firefly_push;  /* adelanto por destello visto */
+
+static void fireflies_scatter(void)
+{
+    for (int i = 0; i < firefly_count; i++) {
+        fireflies[i].phase = rndf();
+        fireflies[i].heading = (uint8_t)RND(256);
+    }
+    firefly_calm = 0;
+}
+
+static void fireflies_init(void)
+{
+    clear_current();
+    firefly_count = clampi(W * H / 45, 16, NFIREFLIES);
+    firefly_scare = 0;
+    /* El empujón se reparte entre las vecinas que caben en el alcance, para
+     * que tarden parecido en sincronizarse en cualquier tamaño. */
+    firefly_reach = 18.0f + (float)W * 0.12f;
+    float seen = (float)firefly_count * 3.14f * firefly_reach * firefly_reach /
+                 ((float)W * (float)H * 2.0f);
+    firefly_push = 1.0f + FIREFLY_PULL / clampf(seen, 4.0f, (float)NFIREFLIES);
+    for (int i = 0; i < firefly_count; i++) {
+        Firefly *f = &fireflies[i];
+        f->x = rndf() * (float)W;
+        f->y = rndf() * (float)H;
+        f->rate = rnd_range(0.038f, 0.040f); /* un destello cada ~26 frames */
+        f->age = FIREFLY_DARK;
+    }
+    fireflies_scatter();
+
+    int tallest = clampi(H / 7, 1, GRASS_MAX);
+    int clump = 1 + (int)RND(tallest);
+    for (int x = 0; x < W; x++) {
+        if (RND(3) == 0)
+            clump = clampi(clump + (int)RND(3) - 1, 1, tallest);
+        grass_height[x] = (uint8_t)RND(clump + 1);
+        grass_blade[x] = (uint8_t)RND(3);
+    }
+    memset(grass_light, 0, sizeof grass_light);
+}
+
+/* Orden de Kuramoto al cuadrado: 0 = cada una a lo suyo, 1 = al unísono. */
+static float fireflies_order(void)
+{
+    float sx = 0.0f, sy = 0.0f, n = (float)firefly_count;
+    for (int i = 0; i < firefly_count; i++) {
+        int a = (int)(fireflies[i].phase * 256.0f);
+        sx += lut_cos(a);
+        sy += lut_sin(a);
+    }
+    return (sx * sx + sy * sy) / (n * n);
+}
+
+static void fireflies_step(void)
+{
+    static uint8_t flashed[NFIREFLIES];
+
+    for (int i = 0; i < firefly_count; i++) {
+        Firefly *f = &fireflies[i];
+        f->phase += f->rate;
+        flashed[i] = f->phase >= 1.0f;
+        if (flashed[i]) {
+            f->phase -= 1.0f;
+            f->age = 0;
+        } else if (f->age < FIREFLY_DARK) {
+            f->age++;
+        }
+
+        float speed = firefly_scare ? 0.9f : 0.12f;
+        f->heading = (uint8_t)(f->heading + (int)RND(17) - 8);
+        f->x = wrapf(f->x + lut_cos(f->heading) * speed, (float)W);
+        f->y = wrapf(f->y + lut_sin(f->heading) * speed * 0.5f, (float)H);
+    }
+    if (firefly_scare)
+        firefly_scare--;
+
+    for (int i = 0; i < firefly_count; i++) {
+        if (!flashed[i])
+            continue;
+        for (int j = 0; j < firefly_count; j++) {
+            Firefly *g = &fireflies[j];
+            float dx = g->x - fireflies[i].x;
+            float dy = (g->y - fireflies[i].y) * 2.0f;
+            if (flashed[j] ||
+                dx * dx + dy * dy > firefly_reach * firefly_reach)
+                continue;
+            /* Justo tras destellar son ciegas; luego, cuanto más cerca del
+             * siguiente destello, mayor es el empujón. */
+            if (g->phase > 0.25f)
+                g->phase = clampf(g->phase * firefly_push, 0.0f, 0.999f);
+        }
+    }
+
+    if (fireflies_order() > 0.85f && ++firefly_calm > 180) {
+        fireflies_scatter();
+        firefly_scare = 14;
+    }
+
+    for (int x = 0; x < W; x++)
+        if (grass_light[x])
+            grass_light[x]--;
+    for (int i = 0; i < firefly_count; i++) {
+        const Firefly *f = &fireflies[i];
+        if (f->age > 1 || f->y < (float)H * 0.6f)
+            continue;
+        for (int x = (int)f->x - 5; x <= (int)f->x + 5; x++)
+            if (x >= 0 && x < W)
+                grass_light[x] = 5;
+    }
+    for (int x = 0; x < W; x++) {
+        int shade = (grass_light[x] + 1) / 2; /* 0..3 */
+        for (int k = 0; k < grass_height[x]; k++) {
+            int tip = k == grass_height[x] - 1;
+            plot(x, H - 1 - k, FIREFLY_GLYPH_BASE + (tip ? 4 + grass_blade[x] : 7),
+                 COLOR_GRASS_BASE + shade);
+        }
+    }
+
+    /* Halo primero, cuerpos después. */
+    for (int i = 0; i < firefly_count; i++) {
+        const Firefly *f = &fireflies[i];
+        if (f->age > 2)
+            continue;
+        int x = (int)f->x, y = (int)f->y;
+        plot(x - 1, y, FIREFLY_GLYPH_BASE + 3, COLOR_FIREFLY_BASE + 3);
+        plot(x + 1, y, FIREFLY_GLYPH_BASE + 3, COLOR_FIREFLY_BASE + 3);
+        if (f->age < 2) {
+            plot(x, y - 1, FIREFLY_GLYPH_BASE + 3, COLOR_FIREFLY_BASE + 3);
+            plot(x, y + 1, FIREFLY_GLYPH_BASE + 3, COLOR_FIREFLY_BASE + 3);
+        }
+    }
+    for (int i = 0; i < firefly_count; i++) {
+        static const uint8_t glyph[FIREFLY_DARK + 1] = { 0, 0, 1, 1, 2, 2, 3, 3, 3, 3 };
+        static const uint8_t tone[FIREFLY_DARK + 1] = { 0, 0, 1, 1, 2, 2, 3, 3, 4, 5 };
+        const Firefly *f = &fireflies[i];
+        plot((int)f->x, (int)f->y, FIREFLY_GLYPH_BASE + glyph[f->age],
+             COLOR_FIREFLY_BASE + tone[f->age]);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* MODO: jellyfish — medusas a la deriva                               */
+/* ------------------------------------------------------------------ */
+typedef struct { float x, y, px, py; } JellyNode;
+#define NJELLIES 8
+#define JELLY_ARMS 6
+#define JELLY_NODES 12
+#define NPLANKTON 90
+typedef struct {
+    float x, y, vx, vy; /* centro del borde de la campana */
+    float size;         /* semiancho en reposo, en columnas */
+    float phase, rate;  /* 0..1: contracción y después reposo */
+    uint8_t family, arms, nodes;
+    JellyNode arm[JELLY_ARMS][JELLY_NODES];
+} Jelly;
+typedef struct { float x, y, vy; uint8_t tone; } Plankton;
+static Jelly jellies[NJELLIES];
+static Plankton plankton[NPLANKTON];
+static int jelly_count, plankton_count;
+static float jelly_current; /* fase de la corriente, en unidades de LUT */
+
+/* 0 = campana abierta, 1 = contraída: cierra deprisa y abre despacio. */
+static float jelly_squeeze(const Jelly *j)
+{
+    float p = j->phase;
+    return p < 0.25f ? lerp_sin(p * 256.0f)
+                     : 0.5f + 0.5f * lerp_sin(64.0f + (p - 0.25f) * 170.6f);
+}
+
+static void jelly_shape(const Jelly *j, float *rx, float *ry)
+{
+    float squeeze = jelly_squeeze(j);
+    *rx = j->size * (1.0f - 0.28f * squeeze);
+    *ry = j->size * (0.50f + 0.14f * squeeze);
+}
+
+static float jelly_arm_x(const Jelly *j, int arm, float rx)
+{
+    float t = j->arms > 1 ? (float)arm / (float)(j->arms - 1) : 0.5f;
+    return j->x + (t * 2.0f - 1.0f) * rx * 0.72f;
+}
+
+static void jelly_spawn(Jelly *j, int initial)
+{
+    float largest = clampf((float)(H < W / 2 ? H : W / 2) * 0.34f, 3.0f, 13.0f);
+    j->size = largest * rnd_range(0.45f, 1.0f);
+    j->family = (uint8_t)RND(5);
+    j->arms = (uint8_t)clampi((int)(j->size * 0.6f) + 1, 3, JELLY_ARMS);
+    j->nodes = (uint8_t)clampi((int)(j->size * 1.1f), 3, JELLY_NODES);
+    j->phase = rndf();
+    j->rate = rnd_range(0.022f, 0.030f) * clampf(8.0f / j->size, 0.8f, 1.4f);
+    /* De varios sitios al azar, el más alejado de las demás. */
+    float best = -1.0f;
+    for (int tries = 0; tries < 5; tries++) {
+        float x = rnd_range(0.10f, 0.90f) * (float)W, gap = (float)W;
+        for (int i = 0; i < jelly_count; i++) {
+            float d = jellies[i].x > x ? jellies[i].x - x : x - jellies[i].x;
+            if (&jellies[i] != j && d < gap)
+                gap = d;
+        }
+        if (gap > best) {
+            best = gap;
+            j->x = x;
+        }
+    }
+    j->y = initial ? rndf() * (float)H : (float)H + j->size * 0.7f + 1.0f;
+    j->vx = rnd_range(-0.05f, 0.05f);
+    j->vy = 0.0f;
+    float rx, ry;
+    jelly_shape(j, &rx, &ry);
+    for (int a = 0; a < j->arms; a++) {
+        for (int n = 0; n < j->nodes; n++) {
+            JellyNode *k = &j->arm[a][n];
+            k->x = k->px = jelly_arm_x(j, a, rx);
+            k->y = k->py = j->y + (float)n;
+        }
+    }
+}
+
+static void jellyfish_init(void)
+{
+    clear_current();
+    jelly_current = 0.0f;
+    jelly_count = clampi(W * H / 650, 3, NJELLIES);
+    plankton_count = clampi(W * H / 130, 6, NPLANKTON);
+    for (int i = 0; i < jelly_count; i++) {
+        jelly_spawn(&jellies[i], 1);
+        /* Repartidas en franjas, para no arrancar amontonadas. */
+        jellies[i].x = ((float)i + rnd_range(0.25f, 0.75f)) * (float)W /
+                       (float)jelly_count;
+        float rx, ry;
+        jelly_shape(&jellies[i], &rx, &ry);
+        for (int a = 0; a < jellies[i].arms; a++)
+            for (int n = 0; n < jellies[i].nodes; n++)
+                jellies[i].arm[a][n].x = jellies[i].arm[a][n].px =
+                    jelly_arm_x(&jellies[i], a, rx);
+    }
+    for (int i = 0; i < plankton_count; i++)
+        plankton[i] = (Plankton){ rndf() * (float)W, rndf() * (float)H,
+                                  rnd_range(0.02f, 0.07f), (uint8_t)RND(2) };
+}
+
+static void jelly_move(Jelly *j)
+{
+    j->phase += j->rate;
+    if (j->phase >= 1.0f)
+        j->phase -= 1.0f;
+    /* Solo empuja al contraerse; el resto es rozamiento y peso. */
+    if (j->phase < 0.25f)
+        j->vy -= 0.075f;
+    j->vy = j->vy * 0.90f + 0.006f;
+    j->vx += lerp_sin(jelly_current + j->y * 3.0f + 256.0f) * 0.004f;
+    j->vx *= 0.97f;
+    j->x += j->vx;
+    j->y += j->vy;
+    if (j->x < j->size)              j->vx += 0.01f;
+    if (j->x > (float)W - j->size)   j->vx -= 0.01f;
+
+    float rx, ry;
+    jelly_shape(j, &rx, &ry);
+    for (int a = 0; a < j->arms; a++) {
+        JellyNode *arm = j->arm[a];
+        arm[0].x = jelly_arm_x(j, a, rx);
+        arm[0].y = j->y + 0.6f;
+        for (int n = 1; n < j->nodes; n++) {
+            JellyNode *k = &arm[n];
+            float x = k->x, y = k->y;
+            float sway = lerp_sin(jelly_current * 2.0f + (float)(n * 22 + a * 37));
+            k->x += (k->x - k->px) * 0.80f + sway * 0.045f;
+            k->y += (k->y - k->py) * 0.80f + 0.03f;
+            k->px = x;
+            k->py = y;
+            /* Eslabón de longitud fija: una fila, dos columnas. */
+            float dx = k->x - arm[n - 1].x, dy = (k->y - arm[n - 1].y) * 2.0f;
+            float len = fast_sqrt(dx * dx + dy * dy);
+            if (len > 2.0f) {
+                k->x = arm[n - 1].x + dx * 2.0f / len;
+                k->y = arm[n - 1].y + dy / len;
+            }
+        }
+    }
+    if (j->y < -(float)j->nodes - 2.0f)
+        jelly_spawn(j, 0);
+}
+
+static void jelly_draw(const Jelly *j)
+{
+    int color = COLOR_JELLY_BASE + j->family * 3;
+    for (int a = 0; a < j->arms; a++) {
+        for (int n = 1; n < j->nodes; n++) {
+            const JellyNode *p = &j->arm[a][n - 1], *k = &j->arm[a][n];
+            float dx = k->x - p->x;
+            int glyph = dx > 0.55f ? 4 : dx < -0.55f ? 3 : (n + a) & 1 ? 1 : 0;
+            int tone = color + (n * 2 < j->nodes ? 1 : 2);
+            if (n == 1 && (int)k->y > (int)j->y + 1) /* sin hueco al borde */
+                plot((int)p->x, (int)j->y + 1, JELLY_GLYPH_BASE, tone);
+            plot((int)k->x, (int)k->y, JELLY_GLYPH_BASE + glyph, tone);
+        }
+    }
+
+    float rx, ry;
+    jelly_shape(j, &rx, &ry);
+    int glow = jelly_squeeze(j) > 0.45f ? 0 : 1;
+    int rows = clampi((int)(ry + 0.5f), 2, MAXH);
+    int base = (int)j->y;
+    for (int r = 0; r < rows; r++) {
+        float t = ((float)r + 0.5f) / (float)rows; /* 0 = borde, 1 = cima */
+        float up = ((float)r + 1.0f) / (float)rows;
+        int half = (int)(rx * fast_sqrt(1.0f - t * t) + 0.5f);
+        int above = up >= 1.0f ? 0 : (int)(rx * fast_sqrt(1.0f - (up + 0.5f / (float)rows) *
+                                              (up + 0.5f / (float)rows)) + 0.5f);
+        int y = base - r, x = (int)j->x;
+        for (int d = -half; d <= half; d++) {
+            int ad = d < 0 ? -d : d;
+            int glyph, tone;
+            if (ad == half) {
+                int slope = half - above > 1 && r > 0;
+                glyph = d < 0 ? (slope ? 3 : 1) : (slope ? 4 : 2);
+                tone = glow;
+            } else if (r == rows - 1 || ad > above) {
+                glyph = 5; /* tejado de la campana */
+                tone = glow;
+            } else if (r == 0) {
+                glyph = (d + x) & 1 ? 6 : 7; /* volante del borde */
+                tone = 1;
+            } else {
+                /* Interior translúcido: deja ver lo que hay detrás. */
+                if ((ad * 5 + r * 3) % 4 ||
+                    y < 0 || y >= H || x + d < 0 || x + d >= W || cur_v[y][x + d])
+                    continue;
+                glyph = 8;
+                tone = 2;
+            }
+            plot(x + d, y, JELLY_GLYPH_BASE + glyph, color + tone);
+        }
+    }
+}
+
+static void jellyfish_step(void)
+{
+    jelly_current += 0.9f;
+    if (jelly_current >= 256.0f)
+        jelly_current -= 256.0f;
+
+    for (int i = 0; i < plankton_count; i++) {
+        Plankton *p = &plankton[i];
+        p->y = wrapf(p->y + p->vy, (float)H);
+        p->x = wrapf(p->x + lerp_sin(jelly_current + p->y * 4.0f) * 0.05f,
+                     (float)W);
+        plot((int)p->x, (int)p->y, JELLY_GLYPH_BASE + 8,
+             COLOR_PLANKTON_BASE + p->tone);
+    }
+
+    for (int i = 0; i < jelly_count; i++)
+        jelly_move(&jellies[i]);
+    /* Las pequeñas están más lejos: se pintan antes. */
+    int order[NJELLIES];
+    for (int i = 0; i < jelly_count; i++) {
+        int k = i;
+        for (; k > 0 && jellies[order[k - 1]].size > jellies[i].size; k--)
+            order[k] = order[k - 1];
+        order[k] = i;
+    }
+    for (int i = 0; i < jelly_count; i++)
+        jelly_draw(&jellies[order[i]]);
+}
+
+/* ------------------------------------------------------------------ */
 /* Orquestación de modos                                               */
 /* ------------------------------------------------------------------ */
 enum { M_PIPES, M_MATRIX, M_MAZE, M_LIFE, M_STARFIELD, M_FIRE,
        M_FIREWORKS, M_RAIN, M_BOIDS, M_TORUS, M_ANT,
+       M_SLIME, M_FIREFLIES, M_JELLYFISH,
        MODE_COUNT, /* modos dibujables; los siguientes son metamodos */
        M_RANDOM = MODE_COUNT, M_CYCLE, M_INVALID };
 
 static const char *mode_names[] = {
     "pipes", "matrix", "maze", "life", "starfield", "fire",
     "fireworks", "rain", "boids", "torus", "ant",
+    "slime", "fireflies", "jellyfish",
     "random", "cycle"
 };
 
@@ -1624,6 +2187,9 @@ static void mode_init(int m)
     case M_BOIDS:     boids_init();     break;
     case M_TORUS:     torus_init();     break;
     case M_ANT:       ant_init();       break;
+    case M_SLIME:     slime_init();     break;
+    case M_FIREFLIES: fireflies_init(); break;
+    case M_JELLYFISH: jellyfish_init(); break;
     default: break;
     }
 }
@@ -1642,6 +2208,9 @@ static void mode_step(int m)
     case M_BOIDS:     boids_step();     break;
     case M_TORUS:     torus_step();     break;
     case M_ANT:       ant_step();       break;
+    case M_SLIME:     slime_step();     break;
+    case M_FIREFLIES: fireflies_step(); break;
+    case M_JELLYFISH: jellyfish_step(); break;
     default: break;
     }
 }
@@ -1696,6 +2265,7 @@ static void usage(const char *argv0)
            "\n"
            "  -m, --mode   pipes | matrix | maze | life | starfield | fire |\n"
            "               fireworks | rain | boids | torus | ant |\n"
+           "               slime | fireflies | jellyfish |\n"
            "               random | cycle   (por defecto: random; cycle rota cada 90s)\n"
            "  -f, --fps    frames por segundo máximos, 1..60 (por defecto: 12); bajan\n"
            "               solos si hace falta para no pasar del 0,5 %% de CPU\n"

@@ -18,7 +18,8 @@ COLS, ROWS = map(int, (sys.argv[2] if len(sys.argv) > 2 else "200x60").split("x"
 SECONDS = float(sys.argv[3]) if len(sys.argv) > 3 else 15.0
 LIMIT = float(sys.argv[4]) if len(sys.argv) > 4 else 0.5
 MODES = ["pipes", "matrix", "maze", "life", "starfield", "fire",
-         "fireworks", "rain", "boids", "torus", "ant"]
+         "fireworks", "rain", "boids", "torus", "ant",
+         "slime", "fireflies", "jellyfish"]
 
 runs = {}
 for mode in MODES:

@@ -77,6 +77,9 @@ that opens your terminal with `termsaver` in fullscreen.
 | `boids`     | A flock steering by separation, alignment, and cohesion    |
 | `torus`     | A rotating, shaded 3D torus                                |
 | `ant`       | Langton's ants weaving colored trails                      |
+| `slime`     | Slime mold weaving a living network of veins               |
+| `fireflies` | Fireflies that slowly fall into sync, until startled       |
+| `jellyfish` | Drifting jellyfish with a pulsing bell and loose tentacles |
 | `random`    | Picks a random mode on startup (default)                   |
 | `cycle`     | Rotates through all modes every 90 s                       |
 
@@ -84,7 +87,8 @@ that opens your terminal with `termsaver` in fullscreen.
 
 ```
 -m, --mode   pipes | matrix | maze | life | starfield | fire |
-             fireworks | rain | boids | torus | ant | random | cycle
+             fireworks | rain | boids | torus | ant |
+             slime | fireflies | jellyfish | random | cycle
 -f, --fps    maximum frames per second, 1..60 (default: 12)
     --mono   grayscale instead of color
 -h, --help   help
@@ -95,7 +99,7 @@ that opens your terminal with `termsaver` in fullscreen.
 - **CPU budget**: the program measures its own CPU time per frame and
   stretches the pause between frames to stay below **0.5% of one core**, in
   every mode and at any terminal size. On very large terminals the heaviest
-  modes (`life`, `fire`, `torus`) slow down instead of using more CPU.
+  modes (`life`, `fire`, `torus`, `slime`) slow down instead of using more CPU.
 - **Diff-based renderer**: double-buffered `(value, color)` cells; each
   frame writes only the cells that look different, and moves the cursor only
   when it is not already in place. On stable scenes, output bandwidth
@@ -123,6 +127,6 @@ top -p $(pgrep termsaver)        # Linux
 
 ## Structure
 
-A single file, `termsaver.c`: buffers + diff renderer + 11 generators
+A single file, `termsaver.c`: buffers + diff renderer + 14 generators
 (pipes, matrix, maze, life, starfield, fire, fireworks, rain, boids,
-torus, ant). No header files, no complex build systems.
+torus, ant, slime, fireflies, jellyfish). No header files, no complex build systems.

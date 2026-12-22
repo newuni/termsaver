@@ -15,7 +15,8 @@ import time
 
 BIN = sys.argv[1] if len(sys.argv) > 1 else "./termsaver"
 DRAWABLE = ["pipes", "matrix", "maze", "life", "starfield", "fire",
-            "fireworks", "rain", "boids", "torus", "ant"]
+            "fireworks", "rain", "boids", "torus", "ant",
+            "slime", "fireflies", "jellyfish"]
 MODES = DRAWABLE + ["random", "cycle"]
 ANSI_RE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 fail = 0

@@ -307,6 +307,77 @@ static void test_ant(void)
     CHECK(ant_total_steps == 0, "ant: no se reinicia");
 }
 
+static void test_slime(void)
+{
+    start(M_SLIME, 110, 34);
+    for (int f = 1; f <= 4000; f++) {
+        frame(M_SLIME);
+        /* La red no debe morir, llenarlo todo ni reducirse a unas líneas. */
+        if (f >= 100 && f % 100 == 0) {
+            int percent = visible_cells() * 100 / (W * H);
+            CHECK(percent >= 15 && percent <= 70, "slime: %d%% cubierto en %d",
+                  percent, f);
+        }
+    }
+    for (int i = 0; i < slime_count; i++)
+        CHECK(slime[i].x >= 0.0f && slime[i].x < (float)W &&
+              slime[i].y >= 0.0f && slime[i].y < (float)H,
+              "slime: célula %d fuera", i);
+}
+
+static void test_fireflies(void)
+{
+    static const int sizes[][2] = { { 80, 24 }, { 200, 60 } };
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        int synced = 0, scared = 0;
+        start(M_FIREFLIES, sizes[i][0], sizes[i][1]);
+        for (int f = 1; f <= 4000 && !scared; f++) {
+            frame(M_FIREFLIES);
+            if (!synced && fireflies_order() > 0.8f)
+                synced = f;
+            scared = firefly_scare > 0;
+        }
+        CHECK(synced > 60, "fireflies %dx%d: en fase en el frame %d", W, H,
+              synced);
+        CHECK(scared && fireflies_order() < 0.5f,
+              "fireflies %dx%d: no se dispersan", W, H);
+    }
+}
+
+static void test_jellyfish(void)
+{
+    int empty = 0, respawns = 0;
+    float last[NJELLIES] = { 0 };
+    start(M_JELLYFISH, 110, 34);
+    for (int f = 0; f < 6000; f++) {
+        int shown = 0;
+        frame(M_JELLYFISH);
+        for (int i = 0; i < jelly_count; i++) {
+            const Jelly *j = &jellies[i];
+            /* Se ve algo: la campana o, al salir por arriba, los tentáculos. */
+            shown |= j->y + (float)j->nodes > 2.0f &&
+                     j->y - j->size * 0.5f < (float)H;
+            respawns += j->y > last[i] + (float)H * 0.5f && f > 0;
+            last[i] = j->y;
+            CHECK(j->x > -(float)W && j->x < (float)(2 * W) &&
+                  j->y > -40.0f && j->y < (float)H + 40.0f,
+                  "jellyfish: medusa %d en %f,%f", i, (double)j->x, (double)j->y);
+            for (int a = 0; a < j->arms; a++) {
+                for (int n = 1; n < j->nodes; n++) {
+                    float dx = j->arm[a][n].x - j->arm[a][n - 1].x;
+                    float dy = (j->arm[a][n].y - j->arm[a][n - 1].y) * 2.0f;
+                    CHECK(dx * dx + dy * dy < 4.05f,
+                          "jellyfish: tentáculo estirado %f",
+                          (double)(dx * dx + dy * dy));
+                }
+            }
+        }
+        empty += !shown;
+    }
+    CHECK(respawns > 3, "jellyfish: solo %d reapariciones", respawns);
+    CHECK(empty < 600, "jellyfish: %d de 6000 frames sin medusas", empty);
+}
+
 int main(void)
 {
     trig_init();
@@ -320,6 +391,9 @@ int main(void)
     test_boids();
     test_torus();
     test_ant();
+    test_slime();
+    test_fireflies();
+    test_jellyfish();
     printf("%s unitarios: %d modos, %d fallos\n",
            failures ? "FAIL" : "OK  ", (int)MODE_COUNT, failures);
     return failures != 0;
