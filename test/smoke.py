@@ -14,7 +14,9 @@ import termios
 import time
 
 BIN = sys.argv[1] if len(sys.argv) > 1 else "./termsaver"
-MODES = ["pipes", "matrix", "maze", "life", "starfield", "fire", "random", "cycle"]
+DRAWABLE = ["pipes", "matrix", "maze", "life", "starfield", "fire",
+            "fireworks", "rain", "boids", "torus", "ant"]
+MODES = DRAWABLE + ["random", "cycle"]
 ANSI_RE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 fail = 0
 
@@ -78,8 +80,8 @@ for mode in MODES:
         fail = 1
 
 
-# Comprueba el control interactivo: seis pulsaciones recorren circularmente
-# todos los modos sin terminar el proceso; otra tecla sí lo cierra.
+# Comprueba el control interactivo: una pulsación por modo los recorre todos
+# circularmente sin terminar el proceso; otra tecla sí lo cierra.
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 p = subprocess.Popen([BIN, "-m", "pipes", "-f", "30"],
@@ -95,7 +97,7 @@ while time.monotonic() < deadline and p.poll() is None:
 
 initial_clears = data.count(b"\x1b[2J")
 alive_after_next = p.poll() is None
-for _ in range(6):
+for _ in DRAWABLE:
     if p.poll() is not None:
         alive_after_next = False
         break
@@ -123,7 +125,7 @@ while read_ready(master, data, 0):
 os.close(master)
 
 restored = b"\x1b[?1049l" in data
-ok = alive_after_next and mode_changes >= 6 and restored and rc == 0
+ok = alive_after_next and mode_changes == len(DRAWABLE) and restored and rc == 0
 print(f"{'OK  ' if ok else 'FAIL'} control=n-circular cambios={mode_changes} "
       f"vivo={alive_after_next} restaurado={restored} rc={rc}")
 if not ok:

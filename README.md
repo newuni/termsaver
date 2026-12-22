@@ -72,13 +72,19 @@ that opens your terminal with `termsaver` in fullscreen.
 | `life`      | Toroidal Game of Life with age, trails, and reseeding      |
 | `starfield` | Star warp with perspective and radial trails               |
 | `fire`      | Doom fire with a thermal palette, wind, and embers         |
+| `fireworks` | Rockets that burst into fading sparks with gravity         |
+| `rain`      | Rain with depth layers and ripples on impact               |
+| `boids`     | A flock steering by separation, alignment, and cohesion    |
+| `torus`     | A rotating, shaded 3D torus                                |
+| `ant`       | Langton's ants weaving colored trails                      |
 | `random`    | Picks a random mode on startup (default)                   |
 | `cycle`     | Rotates through all modes every 90 s                       |
 
 ## Options
 
 ```
--m, --mode   pipes | matrix | maze | life | starfield | fire | random | cycle
+-m, --mode   pipes | matrix | maze | life | starfield | fire |
+             fireworks | rain | boids | torus | ant | random | cycle
 -f, --fps    frames per second, 1..60 (default: 12)
     --mono   grayscale instead of color
 -h, --help   help
@@ -111,6 +117,6 @@ top -p $(pgrep termsaver)        # Linux
 
 ## Structure
 
-A single file, `termsaver.c`: buffers + diff renderer + 6 generators
-(pipes, matrix, maze, life, starfield, fire). No header files, no
-complex build systems.
+A single file, `termsaver.c`: buffers + diff renderer + 11 generators
+(pipes, matrix, maze, life, starfield, fire, fireworks, rain, boids,
+torus, ant). No header files, no complex build systems.

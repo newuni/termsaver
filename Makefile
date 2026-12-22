@@ -7,10 +7,14 @@ BINDIR  ?= $(PREFIX)/bin
 termsaver: termsaver.c
 	$(CC) $(CFLAGS) -o $@ $<
 
-clean:
-	rm -f termsaver
+test/unit: test/unit.c termsaver.c
+	$(CC) $(CFLAGS) -o $@ $<
 
-test: termsaver
+clean:
+	rm -f termsaver test/unit
+
+test: termsaver test/unit
+	./test/unit
 	$(PYTHON) test/smoke.py ./termsaver
 
 install: termsaver

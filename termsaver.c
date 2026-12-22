@@ -64,12 +64,26 @@ static const char ramp_chars[] = " .:-=+*#%@"; /* índice 0 = blank */
 #define STAR_GLYPH_BASE 48
 #define MATRIX_GLYPH_BASE 64
 #define LIFE_GLYPH_BASE 80
+#define FIREWORKS_GLYPH_BASE 96
+#define RAIN_GLYPH_BASE 112
+#define BOIDS_GLYPH_BASE 128
+#define TORUS_GLYPH_BASE 144
+#define ANT_GLYPH_BASE 160
 #define COLOR_STAR_DIM 6
 #define COLOR_STAR_BRIGHT 7
 #define COLOR_PIPE_BASE 8
 #define COLOR_MATRIX_BASE 14
 #define COLOR_LIFE_BASE 18
 #define COLOR_FIRE_BASE 64
+/* A partir de aquí el índice de color apunta directamente a ext_palette. */
+#define COLOR_EXT_BASE 104
+#define COLOR_SPARK_BASE COLOR_EXT_BASE           /* 6 familias x 4 tonos */
+#define COLOR_ROCKET_BASE (COLOR_SPARK_BASE + 24) /* cabeza + 2 de estela */
+#define COLOR_RAIN_BASE (COLOR_ROCKET_BASE + 3)   /* 4 de gota + 4 de onda */
+#define COLOR_BOIDS_BASE (COLOR_RAIN_BASE + 8)    /* 3 cabezas + 3 estelas */
+#define COLOR_TORUS_BASE (COLOR_BOIDS_BASE + 6)   /* rampa de 12 */
+#define COLOR_ANT_BASE (COLOR_TORUS_BASE + 12)    /* 4 rastros + 4 cabezas */
+#define COLOR_EXT_END (COLOR_ANT_BASE + 8)
 
 /* Máscaras de conexión: derecha=1, abajo=2, izquierda=4, arriba=8. */
 static const char *const pipe_glyphs[16] = {
@@ -88,9 +102,46 @@ static const char *const matrix_glyphs[16] = {
     "8", "9", "A", "B", "C", "D", "E", "F"
 };
 static const char *const life_glyphs[3] = { "•", "●", "✦" };
+/* Chispas por edad (0..3), cabeza del cohete (4..6) y estela (7..8). */
+static const char *const fireworks_glyphs[9] = {
+    "*", "+", "·", ".", "|", "/", "\\", ":", "."
+};
+static const char *const rain_glyphs[8] = {
+    ".", "┆", "│", "·", "o", "(", ")", "~"
+};
+static const char *const boids_glyphs[9] = {
+    "▸", "◂", "▾", "▴", "↗", "↘", "↙", "↖", "·"
+};
+static const char *const torus_glyphs[12] = {
+    ".", ",", "-", "~", ":", ";", "=", "!", "*", "#", "$", "@"
+};
+static const char *const ant_glyphs[5] = { "▪", "▲", "▶", "▼", "◀" };
 static const int pipe_colors[6] = { 196, 46, 226, 33, 201, 51 };
 static const int matrix_colors[4] = { 22, 34, 46, 231 };
 static const int life_colors[4] = { 24, 33, 51, 231 };
+/* { color xterm-256, gris de --mono } */
+static const uint8_t ext_palette[COLOR_EXT_END - COLOR_EXT_BASE][2] = {
+    /* chispas: rojo, oro, verde, cian, azul, magenta */
+    {231, 255}, {203, 249}, {196, 242}, { 88, 236},
+    {231, 255}, {227, 249}, {214, 242}, {130, 236},
+    {231, 255}, {120, 249}, { 46, 242}, { 22, 236},
+    {231, 255}, {123, 249}, { 51, 242}, { 24, 236},
+    {231, 255}, {111, 249}, { 33, 242}, { 18, 236},
+    {231, 255}, {213, 249}, {201, 242}, { 90, 236},
+    /* cohete: cabeza, estela cercana, estela lejana */
+    {231, 255}, {220, 246}, {242, 239},
+    /* lluvia: lejana, media, cercana, estela; ondas de edad 0..3 */
+    { 24, 238}, { 38, 244}, {159, 253}, {117, 248},
+    {159, 252}, {117, 247}, { 74, 242}, { 24, 237},
+    /* boids: cabezas y estelas por grupo */
+    { 81, 253}, {114, 253}, {215, 253}, { 24, 240}, { 29, 240}, {130, 240},
+    /* toroide: de sombra a luz */
+    { 17, 236}, { 18, 238}, { 19, 240}, { 25, 242}, { 31, 244}, { 37, 246},
+    { 44, 248}, { 51, 250}, { 87, 252}, {123, 253}, {159, 254}, {231, 255},
+    /* hormigas: rastros y cabezas */
+    { 39, 242}, { 42, 245}, {214, 248}, {205, 251},
+    {123, 255}, {120, 255}, {228, 255}, {219, 255}
+};
 
 static int W = 80, H = 24;
 static int mono = 0; /* 1 = escala de grises */
@@ -116,6 +167,16 @@ static const char *cell_glyph(uint8_t v)
         return matrix_glyphs[v - MATRIX_GLYPH_BASE];
     if (v >= LIFE_GLYPH_BASE && v < LIFE_GLYPH_BASE + 3)
         return life_glyphs[v - LIFE_GLYPH_BASE];
+    if (v >= FIREWORKS_GLYPH_BASE && v < FIREWORKS_GLYPH_BASE + 9)
+        return fireworks_glyphs[v - FIREWORKS_GLYPH_BASE];
+    if (v >= RAIN_GLYPH_BASE && v < RAIN_GLYPH_BASE + 8)
+        return rain_glyphs[v - RAIN_GLYPH_BASE];
+    if (v >= BOIDS_GLYPH_BASE && v < BOIDS_GLYPH_BASE + 9)
+        return boids_glyphs[v - BOIDS_GLYPH_BASE];
+    if (v >= TORUS_GLYPH_BASE && v < TORUS_GLYPH_BASE + 12)
+        return torus_glyphs[v - TORUS_GLYPH_BASE];
+    if (v >= ANT_GLYPH_BASE && v < ANT_GLYPH_BASE + 5)
+        return ant_glyphs[v - ANT_GLYPH_BASE];
     return "?";
 }
 
@@ -123,6 +184,8 @@ static int cell_color(uint8_t v, uint8_t c)
 {
     if (v == 0)
         return -1;
+    if (c >= COLOR_EXT_BASE && c < COLOR_EXT_END)
+        return ext_palette[c - COLOR_EXT_BASE][mono ? 1 : 0];
     int shade = v > RAMP_MAX ? RAMP_MAX : (int)v;
     if (mono) {
         int g = 233 + shade * 2; /* 235..251 dentro del ramp gris */
@@ -889,13 +952,562 @@ static void fire_step(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Trigonometría y raíz sin -lm (fireworks, boids, torus)              */
+/* ------------------------------------------------------------------ */
+static float sin_lut[256]; /* vuelta completa = 256 unidades */
+
+static void trig_init(void)
+{
+    for (int i = 0; i <= 64; i++) {
+        float x = (float)i * (3.14159265f / 128.0f), x2 = x * x;
+        float s = x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f *
+                  (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f))));
+        sin_lut[i] = s;
+        sin_lut[128 - i] = s;
+        sin_lut[128 + i] = -s;
+        sin_lut[(256 - i) & 255] = -s;
+    }
+}
+
+static inline float lut_sin(int a) { return sin_lut[a & 255]; }
+static inline float lut_cos(int a) { return sin_lut[(a + 64) & 255]; }
+
+/* Interpolado, para ángulos que no caen en una entrada de la tabla. */
+static float lerp_sin(float a)
+{
+    int i = (int)a;
+    float f = a - (float)i;
+    return lut_sin(i) * (1.0f - f) + lut_sin(i + 1) * f;
+}
+
+/* Semilla por exponente + 2 pasos de Newton: precisa en todo el rango,
+ * también cerca de cero, donde partir de x/2 no converge a tiempo. */
+static float fast_sqrt(float x)
+{
+    if (x <= 0.0f)
+        return 0.0f;
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    bits = 0x1FBD1DF5u + (bits >> 1);
+    float r;
+    memcpy(&r, &bits, sizeof r);
+    r = 0.5f * (r + x / r);
+    return 0.5f * (r + x / r);
+}
+
+static float rnd_range(float lo, float hi) { return lo + rndf() * (hi - lo); }
+
+static int clampi(int v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static float clampf(float v, float lo, float hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+/* Escribe una celda si cae dentro de la pantalla. */
+static void plot(int x, int y, int glyph, int color)
+{
+    if (x < 0 || x >= W || y < 0 || y >= H)
+        return;
+    cur_v[y][x] = (uint8_t)glyph;
+    cur_c[y][x] = (uint8_t)color;
+}
+
+/* ------------------------------------------------------------------ */
+/* MODO: fireworks                                                     */
+/* ------------------------------------------------------------------ */
+typedef struct { float x, y, vx, vy, target_y; uint8_t family, active; } Rocket;
+typedef struct {
+    float x, y, vx, vy;
+    uint8_t life, max_life, family, active;
+} Spark;
+#define NROCKETS 6
+#define NSPARKS 240
+static Rocket rockets[NROCKETS];
+static Spark sparks[NSPARKS];
+static int rocket_cooldown;
+
+static void rocket_launch(void)
+{
+    for (int i = 0; i < NROCKETS; i++) {
+        Rocket *r = &rockets[i];
+        if (r->active)
+            continue;
+        r->x = rnd_range(0.15f, 0.85f) * (float)W;
+        r->y = (float)(H - 1);
+        r->vx = rnd_range(-0.25f, 0.25f);
+        r->vy = rnd_range(-1.40f, -0.90f);
+        r->target_y = rnd_range(0.18f, 0.48f) * (float)H;
+        r->family = (uint8_t)RND(6);
+        r->active = 1;
+        return;
+    }
+}
+
+static void rocket_explode(const Rocket *r)
+{
+    int n = 36 + (int)RND(13), made = 0;
+    for (int i = 0; i < NSPARKS && made < n; i++) {
+        Spark *s = &sparks[i];
+        if (s->active)
+            continue;
+        int angle = made * 256 / n + (int)RND(5) - 2;
+        float speed = rnd_range(0.35f, 1.35f);
+        s->x = r->x;
+        s->y = r->y;
+        s->vx = lut_cos(angle) * speed * 2.0f; /* celdas ~2:1 */
+        s->vy = lut_sin(angle) * speed;
+        s->max_life = (uint8_t)(14 + RND(13));
+        s->life = s->max_life;
+        s->family = r->family;
+        s->active = 1;
+        made++;
+    }
+}
+
+static void fireworks_init(void)
+{
+    clear_current();
+    memset(rockets, 0, sizeof rockets);
+    memset(sparks, 0, sizeof sparks);
+    rocket_launch();
+    if (W >= 60)
+        rocket_launch();
+    rocket_cooldown = 5;
+}
+
+static void fireworks_step(void)
+{
+    if (--rocket_cooldown <= 0) {
+        rocket_launch();
+        rocket_cooldown = 4 + (int)RND(10);
+    }
+
+    for (int i = 0; i < NROCKETS; i++) {
+        Rocket *r = &rockets[i];
+        if (!r->active)
+            continue;
+        r->x += r->vx;
+        r->y += r->vy;
+        if (r->y <= r->target_y || r->y <= 1.0f) {
+            r->active = 0;
+            rocket_explode(r);
+            continue;
+        }
+        int x = (int)r->x, y = (int)r->y;
+        int head = r->vx > 0.12f ? 5 : r->vx < -0.12f ? 6 : 4;
+        plot(x, y + 2, FIREWORKS_GLYPH_BASE + 8, COLOR_ROCKET_BASE + 2);
+        plot(x, y + 1, FIREWORKS_GLYPH_BASE + 7, COLOR_ROCKET_BASE + 1);
+        plot(x, y, FIREWORKS_GLYPH_BASE + head, COLOR_ROCKET_BASE);
+    }
+
+    for (int i = 0; i < NSPARKS; i++) {
+        Spark *s = &sparks[i];
+        if (!s->active)
+            continue;
+        s->x += s->vx;
+        s->y += s->vy;
+        s->vx *= 0.94f;
+        s->vy = s->vy * 0.94f + 0.06f;
+        /* Por encima del borde superior la gravedad puede devolverla. */
+        if (--s->life == 0 || s->x < 0.0f || s->x >= (float)W ||
+            s->y >= (float)H) {
+            s->active = 0;
+            continue;
+        }
+        if (s->y < 0.0f)
+            continue;
+        int stage = 3 - s->life * 4 / (s->max_life + 1);
+        plot((int)s->x, (int)s->y, FIREWORKS_GLYPH_BASE + stage,
+             COLOR_SPARK_BASE + s->family * 4 + stage);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* MODO: rain                                                          */
+/* ------------------------------------------------------------------ */
+typedef struct { float y, vy; int16_t x, splat_y; uint8_t depth; } RainDrop;
+typedef struct { int16_t x, y; uint8_t age, active; } Ripple;
+#define NRAINDROPS 128
+#define NRIPPLES 32
+#define RIPPLE_AGES 4
+static RainDrop raindrops[NRAINDROPS];
+static Ripple ripples[NRIPPLES];
+static int raindrop_count;
+
+static void raindrop_spawn(RainDrop *d)
+{
+    static const float speed[3][2] = {
+        { 0.45f, 0.65f }, { 0.85f, 1.15f }, { 1.40f, 1.90f }
+    };
+    int p = (int)RND(100), top = H * 72 / 100;
+    d->depth = p < 40 ? 0 : p < 75 ? 1 : 2;
+    d->vy = rnd_range(speed[d->depth][0], speed[d->depth][1]);
+    d->x = (int16_t)RND(W);
+    d->splat_y = (int16_t)(top + (int)RND(H - top));
+    d->y = -(float)RND(6);
+}
+
+static void rain_init(void)
+{
+    clear_current();
+    memset(ripples, 0, sizeof ripples);
+    raindrop_count = clampi(W * 3 / 4, 20, NRAINDROPS);
+    for (int i = 0; i < raindrop_count; i++) {
+        raindrop_spawn(&raindrops[i]);
+        raindrops[i].y = rndf() * (float)raindrops[i].splat_y;
+    }
+}
+
+static void ripple_spawn(int x, int y)
+{
+    for (int i = 0; i < NRIPPLES; i++) {
+        if (!ripples[i].active) {
+            ripples[i] = (Ripple){ (int16_t)x, (int16_t)y, 0, 1 };
+            return;
+        }
+    }
+}
+
+static void rain_step(void)
+{
+    for (int i = 0; i < NRIPPLES; i++) {
+        Ripple *r = &ripples[i];
+        if (!r->active)
+            continue;
+        int color = COLOR_RAIN_BASE + 4 + r->age;
+        switch (r->age) {
+        case 0: plot(r->x, r->y, RAIN_GLYPH_BASE + 3, color); break;
+        case 1: plot(r->x, r->y, RAIN_GLYPH_BASE + 4, color); break;
+        case 2:
+            plot(r->x - 1, r->y, RAIN_GLYPH_BASE + 5, color);
+            plot(r->x + 1, r->y, RAIN_GLYPH_BASE + 6, color);
+            break;
+        default:
+            plot(r->x - 2, r->y, RAIN_GLYPH_BASE + 7, color);
+            plot(r->x + 2, r->y, RAIN_GLYPH_BASE + 7, color);
+            break;
+        }
+        if (++r->age >= RIPPLE_AGES)
+            r->active = 0;
+    }
+
+    for (int i = 0; i < raindrop_count; i++) {
+        RainDrop *d = &raindrops[i];
+        d->y += d->vy;
+        if (d->y >= (float)d->splat_y) {
+            ripple_spawn(d->x, d->splat_y);
+            raindrop_spawn(d);
+        }
+    }
+
+    /* De lejos a cerca: las gotas próximas tapan a las del fondo. */
+    for (int depth = 0; depth < 3; depth++) {
+        for (int i = 0; i < raindrop_count; i++) {
+            const RainDrop *d = &raindrops[i];
+            if (d->depth != depth || d->y < 0.0f)
+                continue;
+            if (depth == 2)
+                plot(d->x, (int)d->y - 1, RAIN_GLYPH_BASE + 1,
+                     COLOR_RAIN_BASE + 3);
+            plot(d->x, (int)d->y, RAIN_GLYPH_BASE + depth,
+                 COLOR_RAIN_BASE + depth);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* MODO: boids — bandada de Reynolds                                   */
+/* ------------------------------------------------------------------ */
+/* Velocidades y distancias usan una métrica isótropa (1 fila = 2
+ * columnas); solo al integrar y pintar se vuelve a celdas. */
+typedef struct { float x, y, vx, vy; int16_t px, py; uint8_t group; } Boid;
+#define NBOIDS 64
+#define BOID_MIN_SPEED 0.55f
+#define BOID_MAX_SPEED 1.35f
+static Boid boids[NBOIDS];
+static int boid_count;
+
+static void boids_init(void)
+{
+    clear_current();
+    boid_count = clampi(W * H / 70, 16, NBOIDS);
+    int centers = 2 + (int)RND(2);
+    float cx[3], cy[3];
+    for (int i = 0; i < centers; i++) {
+        cx[i] = rnd_range(0.2f, 0.8f) * (float)W;
+        cy[i] = rnd_range(0.2f, 0.8f) * (float)H;
+    }
+    for (int i = 0; i < boid_count; i++) {
+        Boid *b = &boids[i];
+        int angle = (int)RND(256);
+        b->x = clampf(cx[i % centers] + rnd_range(-8.0f, 8.0f),
+                      0.0f, (float)(W - 1));
+        b->y = clampf(cy[i % centers] + rnd_range(-4.0f, 4.0f),
+                      0.0f, (float)(H - 1));
+        b->vx = lut_cos(angle) * 0.9f;
+        b->vy = lut_sin(angle) * 0.9f;
+        b->px = (int16_t)b->x;
+        b->py = (int16_t)b->y;
+        b->group = (uint8_t)(i % 3);
+    }
+}
+
+static int boid_heading(const Boid *b)
+{
+    float ax = b->vx < 0.0f ? -b->vx : b->vx;
+    float ay = b->vy < 0.0f ? -b->vy : b->vy;
+    if (ax > 2.0f * ay) return b->vx >= 0.0f ? 0 : 1;
+    if (ay > 2.0f * ax) return b->vy >= 0.0f ? 2 : 3;
+    if (b->vx >= 0.0f)  return b->vy < 0.0f ? 4 : 5;
+    return b->vy >= 0.0f ? 6 : 7;
+}
+
+/* Empuje hacia dentro, creciente al acercarse al borde: la bandada gira
+ * antes de tocarlo en vez de deslizarse por él. */
+static float boid_edge_push(float pos, float last, float margin)
+{
+    if (margin > last * 0.25f)
+        margin = last * 0.25f;
+    if (pos < margin)
+        return 0.35f * (margin - pos) / margin;
+    if (pos > last - margin)
+        return -0.35f * (pos - last + margin) / margin;
+    return 0.0f;
+}
+
+static void boids_step(void)
+{
+    static float ax[NBOIDS], ay[NBOIDS];
+
+    for (int i = 0; i < boid_count; i++) {
+        const Boid *b = &boids[i];
+        float sep_x = 0.0f, sep_y = 0.0f;
+        float sum_x = 0.0f, sum_y = 0.0f, sum_vx = 0.0f, sum_vy = 0.0f;
+        int neighbors = 0;
+        for (int j = 0; j < boid_count; j++) {
+            if (j == i)
+                continue;
+            float dx = boids[j].x - b->x;
+            float dy = (boids[j].y - b->y) * 2.0f;
+            float d2 = dx * dx + dy * dy;
+            if (d2 >= 121.0f)
+                continue;
+            neighbors++;
+            sum_x += dx;
+            sum_y += dy;
+            sum_vx += boids[j].vx;
+            sum_vy += boids[j].vy;
+            if (d2 < 10.24f) {
+                float inv = 1.0f / (d2 + 0.1f);
+                sep_x -= dx * inv;
+                sep_y -= dy * inv;
+            }
+        }
+
+        ax[i] = sep_x * 0.18f + rnd_range(-0.02f, 0.02f);
+        ay[i] = sep_y * 0.18f + rnd_range(-0.02f, 0.02f);
+        if (neighbors) {
+            float inv = 1.0f / (float)neighbors;
+            ax[i] += (sum_vx * inv - b->vx) * 0.07f + sum_x * inv * 0.015f;
+            ay[i] += (sum_vy * inv - b->vy) * 0.07f + sum_y * inv * 0.015f;
+        }
+        ax[i] += boid_edge_push(b->x, (float)(W - 1), 10.0f);
+        ay[i] += boid_edge_push(b->y, (float)(H - 1), 5.0f);
+    }
+
+    for (int i = 0; i < boid_count; i++) {
+        Boid *b = &boids[i];
+        b->px = (int16_t)b->x;
+        b->py = (int16_t)b->y;
+        b->vx += ax[i];
+        b->vy += ay[i];
+        float speed = fast_sqrt(b->vx * b->vx + b->vy * b->vy);
+        if (speed < 0.001f) {
+            b->vx = BOID_MIN_SPEED;
+            b->vy = 0.0f;
+        } else if (speed < BOID_MIN_SPEED || speed > BOID_MAX_SPEED) {
+            float k = (speed < BOID_MIN_SPEED ? BOID_MIN_SPEED
+                                              : BOID_MAX_SPEED) / speed;
+            b->vx *= k;
+            b->vy *= k;
+        }
+        b->x = clampf(b->x + b->vx, 0.0f, (float)(W - 1));
+        b->y = clampf(b->y + b->vy * 0.5f, 0.0f, (float)(H - 1));
+    }
+
+    for (int i = 0; i < boid_count; i++) {
+        const Boid *b = &boids[i];
+        if (b->px != (int)b->x || b->py != (int)b->y)
+            plot(b->px, b->py, BOIDS_GLYPH_BASE + 8,
+                 COLOR_BOIDS_BASE + 3 + b->group);
+    }
+    for (int i = 0; i < boid_count; i++) {
+        const Boid *b = &boids[i];
+        plot((int)b->x, (int)b->y, BOIDS_GLYPH_BASE + boid_heading(b),
+             COLOR_BOIDS_BASE + b->group);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* MODO: torus — toroide 3D con z-buffer y luz direccional             */
+/* ------------------------------------------------------------------ */
+#define TORUS_R1 1.0f /* radio del tubo */
+#define TORUS_R2 2.0f /* radio del anillo */
+#define TORUS_K2 5.0f /* distancia a la cámara */
+#define TORUS_THETA_MAX 1024
+#define TORUS_PHI_MAX 1536
+static float torus_zbuf[MAXH][MAXW];
+static float torus_a, torus_b, torus_k1; /* k1: escala vertical */
+static float torus_st[TORUS_THETA_MAX], torus_ct[TORUS_THETA_MAX];
+static float torus_sp[TORUS_PHI_MAX], torus_cp[TORUS_PHI_MAX];
+static int torus_ntheta, torus_nphi;
+
+static void torus_init(void)
+{
+    clear_current();
+    torus_a = (float)RND(256);
+    torus_b = (float)RND(256);
+
+    /* La perspectiva proyecta el radio exterior hasta 0,75*k1, así que 0,36
+     * deja el toroide dentro de la pantalla en cualquier orientación. */
+    float scale = (float)H < (float)W * 0.5f ? (float)H : (float)W * 0.5f;
+    torus_k1 = 0.36f * scale * TORUS_K2 / (TORUS_R1 + TORUS_R2);
+
+    /* Muestreo proporcional al tamaño: sin huecos en terminales grandes y
+     * sin trabajo de más en los pequeños. */
+    float cols = 2.0f * torus_k1;
+    torus_ntheta = clampi((int)(cols * 3.2f), 64, TORUS_THETA_MAX);
+    torus_nphi = clampi((int)(cols * 4.8f), 128, TORUS_PHI_MAX);
+    for (int i = 0; i < torus_ntheta; i++) {
+        float a = (float)i * 256.0f / (float)torus_ntheta;
+        torus_st[i] = lerp_sin(a);
+        torus_ct[i] = lerp_sin(a + 64.0f);
+    }
+    for (int i = 0; i < torus_nphi; i++) {
+        float a = (float)i * 256.0f / (float)torus_nphi;
+        torus_sp[i] = lerp_sin(a);
+        torus_cp[i] = lerp_sin(a + 64.0f);
+    }
+}
+
+static void torus_step(void)
+{
+    for (int y = 0; y < H; y++)
+        memset(torus_zbuf[y], 0, (size_t)W * sizeof torus_zbuf[y][0]);
+
+    float sa = lut_sin((int)torus_a), ca = lut_cos((int)torus_a);
+    float sb = lut_sin((int)torus_b), cb = lut_cos((int)torus_b);
+
+    for (int t = 0; t < torus_ntheta; t++) {
+        float st = torus_st[t], ct = torus_ct[t];
+        float ring = TORUS_R2 + TORUS_R1 * ct, tube = TORUS_R1 * st;
+        for (int p = 0; p < torus_nphi; p++) {
+            float sp = torus_sp[p], cp = torus_cp[p];
+            float x = ring * (cb * cp + sa * sb * sp) - tube * ca * sb;
+            float y = ring * (sb * cp - sa * cb * sp) + tube * ca * cb;
+            float z = ca * ring * sp + tube * sa;
+            float ooz = 1.0f / (TORUS_K2 + z);
+            int px = (int)((float)W * 0.5f + 2.0f * torus_k1 * ooz * x);
+            int py = (int)((float)H * 0.5f - torus_k1 * ooz * y);
+            if (px < 0 || px >= W || py < 0 || py >= H ||
+                ooz <= torus_zbuf[py][px])
+                continue;
+            torus_zbuf[py][px] = ooz;
+            /* normal · (0, 1, -1): luz desde arriba y desde la cámara */
+            float light = cp * ct * sb - ca * ct * sp - sa * st +
+                          cb * (ca * st - ct * sa * sp);
+            int level = light > 0.0f ? clampi((int)(light * 8.0f), 1, 11) : 0;
+            plot(px, py, TORUS_GLYPH_BASE + level, COLOR_TORUS_BASE + level);
+        }
+    }
+
+    torus_a += 2.6f;
+    torus_b += 1.3f;
+    if (torus_a >= 256.0f) torus_a -= 256.0f;
+    if (torus_b >= 256.0f) torus_b -= 256.0f;
+}
+
+/* ------------------------------------------------------------------ */
+/* MODO: ant — hormigas de Langton sobre rejilla toroidal              */
+/* ------------------------------------------------------------------ */
+typedef struct { int x, y, dir; } Ant; /* dir: 0=N, 1=E, 2=S, 3=O */
+#define NANTS 4
+#define ANT_STEPS_MAX 24000
+static Ant ants[NANTS];
+static uint8_t ant_grid[MAXH][MAXW]; /* 0 = vacía, 1..4 = hormiga + 1 */
+static int ant_count, ant_steps_per_frame;
+static uint32_t ant_total_steps;
+
+static void ant_init(void)
+{
+    clear_current();
+    memset(ant_grid, 0, sizeof ant_grid);
+    ant_total_steps = 0;
+    ant_count = W * H < 1200 ? 2 : NANTS;
+    ant_steps_per_frame = clampi(W * H / 250, 8, 24);
+    for (int i = 0; i < ant_count; i++) {
+        /* 0 y 1 en diagonal, para que con dos hormigas queden separadas. */
+        int right = i == 1 || i == 2, low = i == 1 || i == 3;
+        ants[i].x = clampi(W * (1 + right) / 3 + (int)RND(5) - 2, 0, W - 1);
+        ants[i].y = clampi(H * (1 + low) / 3 + (int)RND(5) - 2, 0, H - 1);
+        ants[i].dir = i;
+    }
+}
+
+static void ant_paint_cell(int x, int y)
+{
+    int owner = ant_grid[y][x];
+    if (owner)
+        plot(x, y, ANT_GLYPH_BASE, COLOR_ANT_BASE + owner - 1);
+    else
+        plot(x, y, 0, 0);
+}
+
+static void ant_step(void)
+{
+    if (ant_total_steps >= ANT_STEPS_MAX) {
+        ant_init();
+        return;
+    }
+
+    /* Quita las cabezas del frame anterior. */
+    for (int i = 0; i < ant_count; i++)
+        ant_paint_cell(ants[i].x, ants[i].y);
+
+    for (int step = 0; step < ant_steps_per_frame; step++) {
+        for (int i = 0; i < ant_count; i++) {
+            Ant *a = &ants[i];
+            uint8_t *cell = &ant_grid[a->y][a->x];
+            a->dir = (a->dir + (*cell ? 3 : 1)) & 3;
+            *cell = *cell ? 0 : (uint8_t)(i + 1);
+            ant_paint_cell(a->x, a->y);
+            /* DX/DY empiezan en el este; dir empieza en el norte. */
+            a->x = (a->x + DX[(a->dir + 3) & 3] + W) % W;
+            a->y = (a->y + DY[(a->dir + 3) & 3] + H) % H;
+        }
+    }
+    ant_total_steps += (uint32_t)ant_steps_per_frame;
+
+    for (int i = 0; i < ant_count; i++)
+        plot(ants[i].x, ants[i].y, ANT_GLYPH_BASE + 1 + ants[i].dir,
+             COLOR_ANT_BASE + 4 + i);
+}
+
+/* ------------------------------------------------------------------ */
 /* Orquestación de modos                                               */
 /* ------------------------------------------------------------------ */
 enum { M_PIPES, M_MATRIX, M_MAZE, M_LIFE, M_STARFIELD, M_FIRE,
-       M_RANDOM, M_CYCLE, M_INVALID };
+       M_FIREWORKS, M_RAIN, M_BOIDS, M_TORUS, M_ANT,
+       MODE_COUNT, /* modos dibujables; los siguientes son metamodos */
+       M_RANDOM = MODE_COUNT, M_CYCLE, M_INVALID };
 
 static const char *mode_names[] = {
     "pipes", "matrix", "maze", "life", "starfield", "fire",
+    "fireworks", "rain", "boids", "torus", "ant",
     "random", "cycle"
 };
 
@@ -910,6 +1522,11 @@ static void mode_init(int m)
     case M_LIFE:      life_init();      break;
     case M_STARFIELD: starfield_init(); break;
     case M_FIRE:      fire_init();      break;
+    case M_FIREWORKS: fireworks_init(); break;
+    case M_RAIN:      rain_init();      break;
+    case M_BOIDS:     boids_init();     break;
+    case M_TORUS:     torus_init();     break;
+    case M_ANT:       ant_init();       break;
     default: break;
     }
 }
@@ -923,6 +1540,11 @@ static void mode_step(int m)
     case M_LIFE:      life_step();      break;
     case M_STARFIELD: starfield_step(); break;
     case M_FIRE:      fire_step();      break;
+    case M_FIREWORKS: fireworks_step(); break;
+    case M_RAIN:      rain_step();      break;
+    case M_BOIDS:     boids_step();     break;
+    case M_TORUS:     torus_step();     break;
+    case M_ANT:       ant_step();       break;
     default: break;
     }
 }
@@ -935,6 +1557,7 @@ static void usage(const char *argv0)
            "Uso: %s [-m MODO] [-f FPS] [--mono] [-h]\n"
            "\n"
            "  -m, --mode   pipes | matrix | maze | life | starfield | fire |\n"
+           "               fireworks | rain | boids | torus | ant |\n"
            "               random | cycle   (por defecto: random; cycle rota cada 90s)\n"
            "  -f, --fps    frames por segundo, 1..60 (por defecto: 12)\n"
            "      --mono   escala de grises en lugar de color\n"
@@ -978,10 +1601,11 @@ int main(int argc, char **argv)
     }
 
     rng_state ^= (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32);
+    trig_init();
 
     get_size();
     if (mode == M_RANDOM)
-        mode = (int)RND(6);
+        mode = (int)RND(MODE_COUNT);
 
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
@@ -998,7 +1622,7 @@ int main(int argc, char **argv)
     force_repaint();
 
     int cycling = (mode == M_CYCLE);
-    int active = cycling ? (int)RND(6) : mode;
+    int active = cycling ? (int)RND(MODE_COUNT) : mode;
     mode_init(active);
     struct timespec t_mode;
     clock_gettime(CLOCK_MONOTONIC, &t_mode);
@@ -1025,15 +1649,15 @@ int main(int argc, char **argv)
             clock_gettime(CLOCK_MONOTONIC, &now);
             if (now.tv_sec - t_mode.tv_sec >= 90) {
                 t_mode = now;
-                active = (active + 1) % 6;
+                active = (active + 1) % MODE_COUNT;
                 force_repaint();
                 mode_init(active);
             }
         }
 
-        /* pipes y maze construyen sobre un lienzo persistente; el resto
-         * genera un frame completo desde cero. */
-        if (active != M_PIPES && active != M_MAZE)
+        /* pipes, maze y ant construyen sobre un lienzo persistente; el
+         * resto genera un frame completo desde cero. */
+        if (active != M_PIPES && active != M_MAZE && active != M_ANT)
             clear_current();
         mode_step(active);
         render();
@@ -1044,7 +1668,7 @@ int main(int argc, char **argv)
             int mode_changed = 0;
             while (read(STDIN_FILENO, &ch, 1) > 0) {
                 if (ch == 'n') {
-                    active = (active + 1) % 6;
+                    active = (active + 1) % MODE_COUNT;
                     mode_changed = 1;
                 } else {
                     stop_flag = 1;

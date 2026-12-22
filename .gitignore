@@ -1,3 +1,4 @@
 termsaver
+test/unit
 *.o
 .DS_Store
