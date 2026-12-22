@@ -27,7 +27,7 @@ static void start(int m, int w, int h)
 
 static void frame(int m)
 {
-    if (m != M_PIPES && m != M_MAZE && m != M_ANT)
+    if (m != M_MAZE && m != M_ANT)
         clear_current();
     mode_step(m);
 }
@@ -198,6 +198,92 @@ static void test_trig(void)
         float q = fast_sqrt(r * r) / r;
         CHECK(q > 0.999f && q < 1.001f, "sqrt(%f) falla", (double)(r * r));
     }
+}
+
+static void test_pipes(void)
+{
+    int births = 0, crossings = 0;
+    start(M_PIPES, 110, 34);
+    for (int f = 1; f <= 4000; f++) {
+        frame(M_PIPES);
+        int used[2] = { 0, 0 }, owned[2] = { 0, 0 };
+        for (int i = 0; i < npipes; i++) {
+            const Pipe *p = &pipes[i];
+            births += p->head == 1;
+            for (int k = p->tail; k < p->head; k++) {
+                crossings += p->under[k % PIPE_LEN];
+                owned[p->back] += !p->under[k % PIPE_LEN];
+            }
+        }
+        for (int b = 0; b < 2; b++) {
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W / 2; x++)
+                    used[b] += pipe_grid[b][y][x] != 0;
+            CHECK(used[b] == owned[b], "pipes: %d tramos ocupados y %d con tubo",
+                  used[b], owned[b]);
+        }
+        int percent = visible_cells() * 100 / (W * H);
+        CHECK(f < 100 || (percent >= 5 && percent <= 90),
+              "pipes: %d%% cubierto en %d", percent, f);
+    }
+    CHECK(births > 20 && crossings > 0, "pipes: %d tubos, %d cruces", births,
+          crossings);
+}
+
+static void test_maze(void)
+{
+    static const int sizes[][2] = { { 80, 24 }, { 8, 4 }, { 200, 60 } };
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        int cells, links = 0, f = 0;
+        start(M_MAZE, sizes[i][0], sizes[i][1]);
+        cells = maze_cols * maze_rows;
+        while (maze_phase == MAZE_CARVE && f++ < 1000)
+            frame(M_MAZE);
+        /* Laberinto perfecto: todo conectado y sin bucles. */
+        for (int c = 0; c < MAZE_CELLS_MAX; c++)
+            for (int d = 0; d < 4; d++)
+                links += maze_links[c] >> d & 1;
+        CHECK(maze_count == cells && links == 2 * (cells - 1),
+              "maze %dx%d: %d de %d celdas, %d enlaces", W, H, maze_count,
+              cells, links);
+        for (int c = 0; c < maze_count; c++)
+            CHECK(maze_dist[maze_order[c]] != 0xFFFF, "maze: celda aislada");
+        CHECK(maze_on_route[maze_order[0]] &&
+              maze_on_route[maze_order[maze_count - 1]] &&
+              maze_len == maze_dist[maze_order[maze_count - 1]] + 1,
+              "maze: la salida mide %d", maze_len);
+        while (maze_phase != MAZE_CARVE && f++ < 1500)
+            frame(M_MAZE);
+        CHECK(maze_phase == MAZE_CARVE && visible_cells() == 0,
+              "maze %dx%d: no vuelve a empezar limpio", W, H);
+    }
+}
+
+static int star_trails(void)
+{
+    int n = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            n += cur_v[y][x] >= STAR_GLYPH_BASE + STAR_DUST &&
+                 cur_v[y][x] < STAR_GLYPH_BASE + STAR_DUST + 4;
+    return n;
+}
+
+static void test_starfield(void)
+{
+    int cruise = 0, warp = 0;
+    start(M_STARFIELD, 110, 34);
+    for (int f = 0; f < 3000; f++) {
+        frame(M_STARFIELD);
+        int t = star_clock % 300;
+        if (t >= 100 && t < 140)
+            cruise += star_trails();
+        else if (t >= 240 && t < 280)
+            warp += star_trails();
+        CHECK(visible_cells() > star_count / 4, "starfield: casi vacío en %d", f);
+    }
+    CHECK(warp > cruise * 3, "starfield: estelas %d en crucero, %d en salto",
+          cruise, warp);
 }
 
 static void test_fireworks(void)
@@ -386,6 +472,9 @@ int main(void)
     test_render();
     test_governor();
     test_all_modes();
+    test_pipes();
+    test_maze();
+    test_starfield();
     test_fireworks();
     test_rain();
     test_boids();

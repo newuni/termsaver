@@ -63,7 +63,6 @@ static inline float rndf(void) /* [0,1) */
 static const char ramp_chars[] = " .:-=+*#%@"; /* índice 0 = blank */
 #define RAMP_MAX 9
 #define PIPE_GLYPH_BASE 16
-#define MAZE_GLYPH_BASE 32
 #define STAR_GLYPH_BASE 48
 #define MATRIX_GLYPH_BASE 64
 #define LIFE_GLYPH_BASE 80
@@ -75,14 +74,11 @@ static const char ramp_chars[] = " .:-=+*#%@"; /* índice 0 = blank */
 #define SLIME_GLYPH_BASE 176
 #define FIREFLY_GLYPH_BASE 192
 #define JELLY_GLYPH_BASE 208
-#define COLOR_STAR_DIM 6
-#define COLOR_STAR_BRIGHT 7
-#define COLOR_PIPE_BASE 8
-#define COLOR_MATRIX_BASE 14
-#define COLOR_LIFE_BASE 18
-#define COLOR_FIRE_BASE 64
+#define TUBE_GLYPH_BASE SLIME_GLYPH_BASE /* misma textura: ".:coO8@" */
+#define COLOR_LIFE_BASE 0
+#define COLOR_FIRE_BASE 4
 /* A partir de aquí el índice de color apunta directamente a ext_palette. */
-#define COLOR_EXT_BASE 104
+#define COLOR_EXT_BASE 41
 #define COLOR_SPARK_BASE COLOR_EXT_BASE           /* 6 familias x 4 tonos */
 #define COLOR_ROCKET_BASE (COLOR_SPARK_BASE + 24) /* cabeza + 2 de estela */
 #define COLOR_RAIN_BASE (COLOR_ROCKET_BASE + 3)   /* 4 de gota + 4 de onda */
@@ -94,19 +90,30 @@ static const char ramp_chars[] = " .:-=+*#%@"; /* índice 0 = blank */
 #define COLOR_GRASS_BASE (COLOR_FIREFLY_BASE + 6) /* 4 según la luz */
 #define COLOR_JELLY_BASE (COLOR_GRASS_BASE + 4)   /* 5 familias x 3 tonos */
 #define COLOR_PLANKTON_BASE (COLOR_JELLY_BASE + 15)
-#define COLOR_EXT_END (COLOR_PLANKTON_BASE + 2)
+#define PIPE_FAMILIES 5
+#define PIPE_TONES 6
+#define COLOR_PIPE_BASE (COLOR_PLANKTON_BASE + 2)
+#define COLOR_PIPE_LIGHT (COLOR_PIPE_BASE + PIPE_FAMILIES * PIPE_TONES)
+#define COLOR_PIPE_BACK (COLOR_PIPE_LIGHT + 1) /* 2 tonos */
+#define MATRIX_TONES 8
+#define COLOR_MATRIX_BASE (COLOR_PIPE_BACK + 2)
+#define MAZE_TONES 16 /* rueda de color; cada laberinto usa un arco */
+#define MAZE_SPAN 6
+#define MAZE_WAKES 4
+#define COLOR_MAZE_BASE (COLOR_MATRIX_BASE + MATRIX_TONES)
+#define COLOR_MAZE_WAKE (COLOR_MAZE_BASE + MAZE_TONES) /* de luz a reposo */
+#define COLOR_MAZE_REST (COLOR_MAZE_WAKE + MAZE_WAKES)
+#define COLOR_MAZE_DARK (COLOR_MAZE_REST + 1)
+#define STAR_DUST 6
+#define STAR_TONES 6
+#define COLOR_STAR_BASE (COLOR_MAZE_DARK + 1) /* 4 tintes x 6 tonos */
+#define COLOR_EXT_END (COLOR_STAR_BASE + 4 * STAR_TONES)
 
-/* Máscaras de conexión: derecha=1, abajo=2, izquierda=4, arriba=8. */
-static const char *const pipe_glyphs[16] = {
-    "●", "╺", "╻", "┏", "╸", "━", "┓", "┳",
-    "╹", "┗", "┃", "┣", "┛", "┻", "┫", "╋"
-};
-static const char *const maze_glyphs[16] = {
-    "•", "╶", "╷", "┌", "╴", "─", "┐", "┬",
-    "╵", "└", "│", "├", "┘", "┴", "┤", "┼"
-};
-static const char *const star_glyphs[6] = {
-    "─", "│", "╲", "╱", "·", "✦"
+/* Borde de los tubos: arriba, abajo y a los lados. */
+static const char *const pipe_glyphs[3] = { ".", "'", ":" };
+/* Polvo según densidad (0..5), estela (6..9) y estrella por cercanía. */
+static const char *const star_glyphs[14] = {
+    ".", ":", "+", "o", "O", "@", "-", "|", "\\", "/", "*", "*", "+", "."
 };
 static const char *const matrix_glyphs[16] = {
     "0", "1", "2", "3", "4", "5", "6", "7",
@@ -135,8 +142,6 @@ static const char *const firefly_glyphs[8] = {
 static const char *const jelly_glyphs[9] = {
     "|", "(", ")", "/", "\\", "-", "v", "w", "·"
 };
-static const int pipe_colors[6] = { 196, 46, 226, 33, 201, 51 };
-static const int matrix_colors[4] = { 22, 34, 46, 231 };
 static const int life_colors[4] = { 24, 33, 51, 231 };
 /* { color xterm-256, gris de --mono } */
 static const uint8_t ext_palette[COLOR_EXT_END - COLOR_EXT_BASE][2] = {
@@ -172,7 +177,29 @@ static const uint8_t ext_palette[COLOR_EXT_END - COLOR_EXT_BASE][2] = {
     {189, 255}, {141, 249}, { 61, 241}, {230, 255}, {215, 249}, {130, 241},
     {194, 255}, { 79, 249}, { 29, 241},
     /* plancton */
-    { 24, 236}, { 60, 239}
+    { 24, 236}, { 60, 239},
+    /* tubos: atardecer, océano, brasa, hielo, rosa */
+    { 55, 240}, { 91, 242}, {127, 244}, {162, 246}, {203, 249}, {215, 252},
+    { 24, 240}, { 31, 242}, { 37, 244}, { 43, 246}, { 79, 249}, {122, 252},
+    { 88, 240}, {124, 242}, {166, 244}, {208, 246}, {214, 249}, {222, 252},
+    { 61, 240}, { 98, 242}, {105, 244}, {111, 246}, {117, 249}, {159, 252},
+    { 89, 240}, {125, 242}, {168, 244}, {205, 246}, {212, 249}, {219, 252},
+    /* luz de los tubos y tubos de fondo */
+    {231, 255}, {236, 235}, {239, 237},
+    /* matrix: de la cabeza al final de la estela */
+    {231, 255}, {157, 252}, {120, 249}, { 83, 246}, { 40, 243}, { 34, 240},
+    { 28, 238}, { 22, 236},
+    /* laberinto: rueda de color */
+    { 99, 241}, {135, 242}, {171, 243}, {206, 244}, {204, 245}, {209, 246},
+    {215, 247}, {221, 248}, {186, 249}, {150, 248}, {114, 247}, { 79, 246},
+    { 44, 245}, { 39, 243}, { 69, 242}, { 63, 241},
+    /* laberinto: estela, reposo y apagado */
+    {231, 255}, {189, 252}, {146, 248}, {103, 243}, { 60, 239}, {237, 235},
+    /* estrellas y polvo: azul, blanco, ámbar, violeta */
+    {195, 255}, {117, 252}, { 74, 248}, { 31, 244}, { 24, 240}, { 17, 236},
+    {231, 255}, {253, 253}, {249, 249}, {245, 245}, {241, 241}, {237, 237},
+    {230, 255}, {222, 252}, {215, 248}, {173, 244}, { 94, 240}, { 52, 236},
+    {225, 255}, {219, 252}, {176, 248}, {133, 244}, { 90, 240}, { 53, 236}
 };
 
 static int W = 80, H = 24;
@@ -191,11 +218,9 @@ static void clear_current(void)
 
 static const char *cell_glyph(uint8_t v)
 {
-    if (v >= PIPE_GLYPH_BASE && v < PIPE_GLYPH_BASE + 16)
+    if (v >= PIPE_GLYPH_BASE && v < PIPE_GLYPH_BASE + 3)
         return pipe_glyphs[v - PIPE_GLYPH_BASE];
-    if (v >= MAZE_GLYPH_BASE && v < MAZE_GLYPH_BASE + 16)
-        return maze_glyphs[v - MAZE_GLYPH_BASE];
-    if (v >= STAR_GLYPH_BASE && v < STAR_GLYPH_BASE + 6)
+    if (v >= STAR_GLYPH_BASE && v < STAR_GLYPH_BASE + 14)
         return star_glyphs[v - STAR_GLYPH_BASE];
     if (v >= MATRIX_GLYPH_BASE && v < MATRIX_GLYPH_BASE + 16)
         return matrix_glyphs[v - MATRIX_GLYPH_BASE];
@@ -231,33 +256,20 @@ static int cell_color(uint8_t v, uint8_t c)
         int g = 233 + shade * 2; /* 235..251 dentro del ramp gris */
         return g > 255 ? 255 : g;
     }
-    if (c == COLOR_STAR_DIM)
-        return 110; /* azul grisáceo */
-    if (c == COLOR_STAR_BRIGHT)
-        return 231; /* blanco */
-    if (c >= COLOR_PIPE_BASE && c < COLOR_PIPE_BASE + 6)
-        return pipe_colors[c - COLOR_PIPE_BASE];
-    if (c >= COLOR_MATRIX_BASE && c < COLOR_MATRIX_BASE + 4)
-        return matrix_colors[c - COLOR_MATRIX_BASE];
-    if (c >= COLOR_LIFE_BASE && c < COLOR_LIFE_BASE + 4)
+    if (c < COLOR_LIFE_BASE + 4)
         return life_colors[c - COLOR_LIFE_BASE];
-    if (c >= COLOR_FIRE_BASE && c <= COLOR_FIRE_BASE + 36) {
-        int heat_level = c - COLOR_FIRE_BASE;
-        if (heat_level <= 3) return 52;
-        if (heat_level <= 6) return 88;
-        if (heat_level <= 10) return 124;
-        if (heat_level <= 14) return 160;
-        if (heat_level <= 18) return 196;
-        if (heat_level <= 22) return 202;
-        if (heat_level <= 26) return 208;
-        if (heat_level <= 30) return 214;
-        if (heat_level <= 33) return 220;
-        if (heat_level <= 35) return 226;
-        return 231;
-    }
-    /* cubo 6x6x6: c elige matiz (0=R,1=G,2=Y,3=B,4=M,5=C), v el nivel */
-    int level = 1 + (shade - 1) * 4 / (RAMP_MAX - 1); /* 1..5 */
-    return 16 + 36 * (c % 6) + level;
+    int heat_level = c - COLOR_FIRE_BASE;
+    if (heat_level <= 3) return 52;
+    if (heat_level <= 6) return 88;
+    if (heat_level <= 10) return 124;
+    if (heat_level <= 14) return 160;
+    if (heat_level <= 18) return 196;
+    if (heat_level <= 22) return 202;
+    if (heat_level <= 26) return 208;
+    if (heat_level <= 30) return 214;
+    if (heat_level <= 33) return 220;
+    if (heat_level <= 35) return 226;
+    return 231;
 }
 
 /* ------------------------------------------------------------------ */
@@ -439,107 +451,464 @@ static void get_size(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* MODO: pipes                                                         */
+/* Trigonometría y raíz sin -lm; utilidades de dibujo                  */
 /* ------------------------------------------------------------------ */
-typedef struct { int x, y, dir, col, steps, max_steps; } Pipe;
-#define NPIPES 12
+static float sin_lut[256]; /* vuelta completa = 256 unidades */
+
+static void trig_init(void)
+{
+    for (int i = 0; i <= 64; i++) {
+        float x = (float)i * (3.14159265f / 128.0f), x2 = x * x;
+        float s = x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f *
+                  (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f))));
+        sin_lut[i] = s;
+        sin_lut[128 - i] = s;
+        sin_lut[128 + i] = -s;
+        sin_lut[(256 - i) & 255] = -s;
+    }
+}
+
+static inline float lut_sin(int a) { return sin_lut[a & 255]; }
+static inline float lut_cos(int a) { return sin_lut[(a + 64) & 255]; }
+
+/* Interpolado, para ángulos que no caen en una entrada de la tabla. */
+static float lerp_sin(float a)
+{
+    int i = (int)a;
+    float f = a - (float)i;
+    return lut_sin(i) * (1.0f - f) + lut_sin(i + 1) * f;
+}
+
+/* Semilla por exponente + 2 pasos de Newton: precisa en todo el rango,
+ * también cerca de cero, donde partir de x/2 no converge a tiempo. */
+static float fast_sqrt(float x)
+{
+    if (x <= 0.0f)
+        return 0.0f;
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    bits = 0x1FBD1DF5u + (bits >> 1);
+    float r;
+    memcpy(&r, &bits, sizeof r);
+    r = 0.5f * (r + x / r);
+    return 0.5f * (r + x / r);
+}
+
+static float rnd_range(float lo, float hi) { return lo + rndf() * (hi - lo); }
+
+static int clampi(int v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static float clampf(float v, float lo, float hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+/* Escribe una celda si cae dentro de la pantalla. */
+static void plot(int x, int y, int glyph, int color)
+{
+    if (x < 0 || x >= W || y < 0 || y >= H)
+        return;
+    cur_v[y][x] = (uint8_t)glyph;
+    cur_c[y][x] = (uint8_t)color;
+}
+
+/* ------------------------------------------------------------------ */
+/* MODO: pipes — tubos que crecen, se cruzan por debajo y se vacían    */
+/* ------------------------------------------------------------------ */
+#define NPIPES 40
+#define PIPE_LEN 192
+typedef struct {
+    int16_t x[PIPE_LEN], y[PIPE_LEN]; /* anillo: el tramo i está en i % LEN */
+    uint8_t under[PIPE_LEN];          /* 1 = pasa por debajo de otro tubo */
+    int head, tail, goal, run, dir, family, back, draining;
+} Pipe;
 static Pipe pipes[NPIPES];
-static int npipes;
-static int pipe_filled;
+/* Un tramo mide 2 columnas x 1 fila, así que es cuadrado. Los tubos solo giran
+ * en los tramos pares: entre dos paralelos siempre queda un hueco. */
+static uint8_t pipe_grid[2][MAXH][MAXW / 2]; /* por capa: 1 + eje; 0 = libre */
+static int npipes, pipe_clock;
 
 static const int DX[4] = { 1, 0, -1, 0 };
 static const int DY[4] = { 0, 1, 0, -1 };
 
-static void pipe_cell(int x, int y, int links, int color)
+static int pipe_free(const Pipe *p, int x, int y)
 {
-    int mask = 0;
-    if (cur_v[y][x] >= PIPE_GLYPH_BASE &&
-        cur_v[y][x] < PIPE_GLYPH_BASE + 16)
-        mask = cur_v[y][x] - PIPE_GLYPH_BASE;
-    if (cur_v[y][x] == 0)
-        pipe_filled++;
-    cur_v[y][x] = (uint8_t)(PIPE_GLYPH_BASE + (mask | links));
-    cur_c[y][x] = (uint8_t)color;
+    return x >= 0 && x * 2 + 1 < W && y >= 0 && y < H &&
+           !pipe_grid[p->back][y][x];
+}
+
+static void pipe_pop(Pipe *p)
+{
+    int i = p->tail++ % PIPE_LEN;
+    if (!p->under[i])
+        pipe_grid[p->back][p->y[i]][p->x[i]] = 0;
+}
+
+static void pipe_push(Pipe *p, int under)
+{
+    int last = (p->head - 1) % PIPE_LEN;
+    int x = p->x[last] + DX[p->dir], y = p->y[last] + DY[p->dir];
+    if (p->head - p->tail == PIPE_LEN)
+        pipe_pop(p);
+    int i = p->head++ % PIPE_LEN;
+    p->x[i] = (int16_t)x;
+    p->y[i] = (int16_t)y;
+    p->under[i] = (uint8_t)under;
+    if (!under)
+        pipe_grid[p->back][y][x] = (uint8_t)(1 + p->dir % 2);
 }
 
 static void pipe_spawn(Pipe *p)
 {
-    for (int tries = 0; tries < 12; tries++) {
-        p->x = (int)RND(W);
-        p->y = (int)RND(H);
-        if (cur_v[p->y][p->x] == 0)
-            break;
+    p->head = p->tail = 0;
+    for (int tries = 0; tries < 20; tries++) {
+        int x = (int)RND(W / 4) * 2, y = (int)RND((H + 1) / 2) * 2;
+        if (!pipe_free(p, x, y))
+            continue;
+        p->dir = (int)RND(4);
+        p->family = (int)RND(PIPE_FAMILIES);
+        p->goal = 60 + (int)RND(260);
+        p->run = p->draining = 0;
+        p->x[0] = (int16_t)x;
+        p->y[0] = (int16_t)y;
+        p->under[0] = 0;
+        p->head = 1;
+        pipe_grid[p->back][y][x] = 3; /* extremo: no se puede cruzar */
+        return;
     }
-    p->dir = (int)RND(4);
-    p->col = COLOR_PIPE_BASE + (int)RND(6);
-    p->steps = 0;
-    p->max_steps = 40 + (int)RND(W + H + 80);
-    pipe_cell(p->x, p->y, 0, p->col);
+}
+
+/* Avanza hasta el siguiente cruce de la rejilla; si lo ocupa un tubo recto
+ * perpendicular, pasa por debajo. */
+static void pipe_grow(Pipe *p)
+{
+    int i = (p->head - 1) % PIPE_LEN, x = p->x[i], y = p->y[i];
+    int side = RND(2) ? 1 : 3;
+    int dirs[3] = { p->dir, (p->dir + side) % 4, (p->dir + side + 2) % 4 };
+    if (p->run >= 2 && RND(100) < 16) {
+        dirs[0] = dirs[1];
+        dirs[1] = p->dir;
+    }
+    for (int k = 0; k < 3; k++) {
+        int d = dirs[k], nx = x + DX[d] * 2, ny = y + DY[d] * 2;
+        int hop = 0;
+        if (!pipe_free(p, nx, ny)) {
+            hop = 1;
+            if (!pipe_free(p, nx + DX[d] * 2, ny + DY[d] * 2) ||
+                pipe_grid[p->back][ny][nx] != 2 - d % 2)
+                continue;
+        }
+        if (d != p->dir)
+            pipe_grid[p->back][y][x] = 3; /* codo */
+        p->run = d == p->dir ? p->run + 1 : 0;
+        p->dir = d;
+        for (int n = 0; n < 3 * hop; n++)
+            pipe_push(p, 1);
+        for (int n = hop; n < 2; n++)
+            pipe_push(p, 0);
+        return;
+    }
+    p->draining = 1;
+}
+
+static void pipe_tile(int x, int y, int glyph, int color)
+{
+    plot(x * 2, y, glyph, color);
+    plot(x * 2 + 1, y, glyph, color);
+}
+
+enum { PIPE_PASS_UNDER, PIPE_PASS_EDGE, PIPE_PASS_BODY, PIPE_PASSES };
+
+static void pipe_draw(const Pipe *p, int pass)
+{
+    int family = COLOR_PIPE_BASE + p->family * PIPE_TONES;
+    for (int i = p->tail; i < p->head; i++) {
+        int k = i % PIPE_LEN, x = p->x[k], y = p->y[k];
+        if (p->under[k] != (pass == PIPE_PASS_UNDER))
+            continue;
+        if (p->back) {
+            pipe_tile(x, y, TUBE_GLYPH_BASE + (i - p->tail < 6 ? 0 : 1),
+                      COLOR_PIPE_BACK + (i / 6 & 1));
+            continue;
+        }
+        if (pass == PIPE_PASS_EDGE) {
+            /* Borde tenue: da volumen y separa los tubos que se cruzan. */
+            pipe_tile(x, y - 1, PIPE_GLYPH_BASE, family);
+            pipe_tile(x, y + 1, PIPE_GLYPH_BASE + 1, family);
+            plot(x * 2 - 1, y, PIPE_GLYPH_BASE + 2, family);
+            plot(x * 2 + 2, y, PIPE_GLYPH_BASE + 2, family);
+            continue;
+        }
+        /* Degradado de ida y vuelta a lo largo del tubo. */
+        int tone = i / 3 % (2 * PIPE_TONES - 2);
+        if (tone >= PIPE_TONES)
+            tone = 2 * PIPE_TONES - 2 - tone;
+        int glyph = TUBE_GLYPH_BASE + 2 + tone * 3 / (PIPE_TONES - 1);
+        int color = family + tone;
+        /* Burbujas que recorren el tubo hacia la boca. */
+        int bubble = (i - pipe_clock) % 56;
+        if (bubble < 0)
+            bubble += 56;
+        if (bubble < 3 || (i == p->head - 1 && !p->draining)) {
+            glyph = TUBE_GLYPH_BASE + 6;
+            color = COLOR_PIPE_LIGHT;
+        }
+        pipe_tile(x, y, glyph, color);
+    }
 }
 
 static void pipes_init(void)
 {
-    clear_current();
-    pipe_filled = 0;
-    npipes = W * H / 350;
-    if (npipes < 5) npipes = 5;
-    if (npipes > NPIPES) npipes = NPIPES;
-    for (int i = 0; i < npipes; i++)
+    memset(pipe_grid, 0, sizeof pipe_grid);
+    pipe_clock = 0;
+    npipes = clampi(W * H / 420, 4, NPIPES);
+    for (int i = 0; i < npipes; i++) {
+        pipes[i].back = i % 3 == 2;
         pipe_spawn(&pipes[i]);
+    }
 }
 
 static void pipes_step(void)
 {
+    pipe_clock++;
     for (int i = 0; i < npipes; i++) {
         Pipe *p = &pipes[i];
-        int nd = p->dir;
-        int turn = (int)RND(100);
-        if (turn < 10)
-            nd = (p->dir + 1) % 4;
-        else if (turn < 20)
-            nd = (p->dir + 3) % 4;
+        if (p->head >= p->goal)
+            p->draining = 1;
+        if (!p->draining && p->head > p->tail) {
+            if ((pipe_clock + i) % 2)
+                pipe_grow(p);
+        } else {
+            for (int n = 0; n < 2 && p->tail < p->head; n++)
+                pipe_pop(p);
+            if (p->tail == p->head)
+                pipe_spawn(p);
+        }
+    }
+    for (int back = 1; back >= 0; back--)
+        for (int pass = 0; pass < PIPE_PASSES; pass++)
+            for (int i = 0; i < npipes; i++)
+                if (pipes[i].back == back)
+                    pipe_draw(&pipes[i], pass);
+}
 
-        if (++p->steps > p->max_steps) {
-            pipe_spawn(p);
+/* ------------------------------------------------------------------ */
+/* MODO: maze — se excava, se inunda de color y aparece la salida      */
+/* ------------------------------------------------------------------ */
+#define MAZE_COLS_MAX (MAXW / 4)
+#define MAZE_CELLS_MAX (MAZE_COLS_MAX * MAXH / 2)
+enum { MAZE_CARVE, MAZE_FLOOD, MAZE_DIM, MAZE_HOLD, MAZE_ERASE };
+
+static uint8_t maze_links[MAZE_CELLS_MAX]; /* celda = fila * COLS_MAX + col */
+static uint8_t maze_on_route[MAZE_CELLS_MAX];
+static uint16_t maze_dist[MAZE_CELLS_MAX];
+static uint16_t maze_stack[MAZE_CELLS_MAX];
+static uint16_t maze_order[MAZE_CELLS_MAX]; /* por excavación o distancia */
+static uint16_t maze_route[MAZE_CELLS_MAX];
+static int maze_cols, maze_rows, maze_top, maze_count, maze_len;
+static int maze_phase, maze_front, maze_pos, maze_tone, maze_left;
+
+static int maze_neighbor(int c, int d)
+{
+    int x = c % MAZE_COLS_MAX + DX[d], y = c / MAZE_COLS_MAX + DY[d];
+    if (x < 0 || x >= maze_cols || y < 0 || y >= maze_rows)
+        return -1;
+    return y * MAZE_COLS_MAX + x;
+}
+
+/* Cada celda pinta su sala de 2x1 y sus pasillos a la derecha y abajo. */
+static void maze_paint(int c, int glyph, int color)
+{
+    int x = maze_left + c % MAZE_COLS_MAX * 4, y = c / MAZE_COLS_MAX * 2;
+    int right = maze_links[c] & 1 ? 4 : 2;
+    for (int i = 0; i < right; i++)
+        plot(x + i, y, glyph, color);
+    for (int i = 0; i < 2 && (maze_links[c] & 2); i++)
+        plot(x + i, y + 1, glyph, color);
+}
+
+/* Color y cuerpo según la distancia: tres degradados de punta a punta. */
+static void maze_paint_ramp(int c)
+{
+    int k = maze_dist[c] * 6 * MAZE_SPAN /
+            (maze_dist[maze_order[maze_count - 1]] + 1) % (2 * MAZE_SPAN);
+    if (k > MAZE_SPAN)
+        k = 2 * MAZE_SPAN - k;
+    maze_paint(c, TUBE_GLYPH_BASE + 2 + k * 3 / MAZE_SPAN,
+               COLOR_MAZE_BASE + (maze_tone + k) % MAZE_TONES);
+}
+
+static void maze_paint_wake(int c, int age)
+{
+    maze_paint(c, TUBE_GLYPH_BASE + 6 - age, COLOR_MAZE_WAKE + age);
+}
+
+static void maze_init(void)
+{
+    clear_current();
+    memset(maze_links, 0, sizeof maze_links);
+    memset(maze_on_route, 0, sizeof maze_on_route);
+    maze_cols = W / 4;
+    maze_rows = (H + 1) / 2;
+    maze_left = (W - maze_cols * 4 + 2) / 2;
+    int c = (int)RND(maze_rows) * MAZE_COLS_MAX + (int)RND(maze_cols);
+    maze_stack[0] = maze_order[0] = (uint16_t)c;
+    maze_top = 0;
+    maze_count = 1;
+    maze_phase = MAZE_CARVE;
+    maze_front = maze_pos = 0;
+    maze_tone = (int)RND(MAZE_TONES);
+}
+
+/* Vuelta atrás aleatoria: excava `work` celdas y deja una estela. */
+static void maze_carve(int work)
+{
+    while (work > 0 && maze_top >= 0) {
+        int c = maze_stack[maze_top], choices[4], n = 0;
+        for (int d = 0; d < 4; d++) {
+            int next = maze_neighbor(c, d);
+            if (next >= 0 && !maze_links[next])
+                choices[n++] = d;
+        }
+        if (n == 0) {
+            maze_top--;
             continue;
         }
+        int d = choices[RND(n)], next = maze_neighbor(c, d);
+        maze_links[c] |= (uint8_t)(1 << d);
+        maze_links[next] |= (uint8_t)(1 << (d + 2) % 4);
+        maze_stack[++maze_top] = (uint16_t)next;
+        maze_order[maze_count++] = (uint16_t)next;
+        maze_paint(c, TUBE_GLYPH_BASE + 1, COLOR_MAZE_REST);
+        work--;
+    }
+}
 
-        int nx = p->x + DX[nd], ny = p->y + DY[nd];
-        if (nx < 0 || nx >= W || ny < 0 || ny >= H) {
-            int d1 = (p->dir + (RND(2) ? 1 : 3)) % 4;
-            int d2 = (p->dir + (d1 == (p->dir + 1) % 4 ? 3 : 1)) % 4;
-            nx = p->x + DX[d1];
-            ny = p->y + DY[d1];
-            if (nx >= 0 && nx < W && ny >= 0 && ny < H) {
-                nd = d1;
-            } else {
-                nx = p->x + DX[d2];
-                ny = p->y + DY[d2];
-                if (nx >= 0 && nx < W && ny >= 0 && ny < H)
-                    nd = d2;
-                else {
-                    pipe_spawn(p);
-                    continue;
-                }
+/* Distancias desde la primera celda; la última del orden es la más lejana. */
+static void maze_measure(void)
+{
+    int n = 1;
+    memset(maze_dist, 0xFF, sizeof maze_dist);
+    maze_dist[maze_order[0]] = 0;
+    for (int i = 0; i < n; i++) {
+        int c = maze_order[i];
+        for (int d = 0; d < 4; d++) {
+            if (!(maze_links[c] >> d & 1))
+                continue;
+            int next = maze_neighbor(c, d);
+            if (maze_dist[next] != 0xFFFF)
+                continue;
+            maze_dist[next] = (uint16_t)(maze_dist[c] + 1);
+            maze_order[n++] = (uint16_t)next;
+        }
+    }
+    int c = maze_order[n - 1];
+    maze_len = 0;
+    while (1) {
+        maze_route[maze_len++] = (uint16_t)c;
+        maze_on_route[c] = 1;
+        if (maze_dist[c] == 0)
+            break;
+        for (int d = 0; d < 4; d++) {
+            int next = maze_neighbor(c, d);
+            if ((maze_links[c] >> d & 1) && maze_dist[next] < maze_dist[c]) {
+                c = next;
+                break;
             }
         }
-
-        pipe_cell(p->x, p->y, 1 << nd, p->col);
-        pipe_cell(nx, ny, 1 << ((nd + 2) % 4), p->col);
-        p->x = nx;
-        p->y = ny;
-        p->dir = nd;
     }
+}
 
-    /* Cuando el lienzo está lleno comienza una composición nueva. */
-    if (pipe_filled > W * H * 2 / 3)
-        pipes_init();
+static void maze_step(void)
+{
+    int cells = maze_cols * maze_rows;
+    switch (maze_phase) {
+    case MAZE_CARVE: {
+        int work = cells / 110 + 1, wake = work * 9;
+        maze_carve(work);
+        int done = maze_top < 0;
+        for (int i = maze_count - wake - work; i < maze_count; i++) {
+            int age = maze_count - 1 - i;
+            if (i < 0)
+                continue;
+            if (done || age >= wake)
+                maze_paint(maze_order[i], TUBE_GLYPH_BASE + 1, COLOR_MAZE_REST);
+            else
+                maze_paint_wake(maze_order[i], age * MAZE_WAKES / wake);
+        }
+        if (done) {
+            maze_measure();
+            maze_phase = MAZE_FLOOD;
+        }
+        break;
+    }
+    case MAZE_FLOOD: {
+        int last = maze_dist[maze_order[maze_count - 1]];
+        int speed = last / 130 + 1;
+        maze_front += speed;
+        for (int i = maze_pos; i < maze_count; i++) {
+            int c = maze_order[i], behind = maze_front - maze_dist[c];
+            if (behind < 0)
+                break;
+            if (behind >= speed * 3) {
+                maze_paint_ramp(c);
+                maze_pos = i + 1;
+            } else {
+                maze_paint_wake(c, behind / speed);
+            }
+        }
+        if (maze_pos >= maze_count) {
+            maze_phase = MAZE_DIM;
+            maze_pos = 0;
+        }
+        break;
+    }
+    case MAZE_DIM:
+        for (int n = cells / 40 + 1; n > 0 && maze_pos < maze_count; n--) {
+            int c = maze_order[maze_pos++];
+            if (!maze_on_route[c])
+                maze_paint(c, TUBE_GLYPH_BASE, COLOR_MAZE_DARK);
+        }
+        if (maze_pos >= maze_count) {
+            maze_phase = MAZE_HOLD;
+            maze_pos = 0;
+        }
+        break;
+    case MAZE_HOLD: {
+        /* Una luz recorre la salida dos veces. */
+        int speed = maze_len / 30 + 1;
+        maze_pos += speed;
+        for (int i = maze_pos - speed * 4; i < maze_pos; i++) {
+            if (i < 0)
+                continue;
+            int c = maze_route[maze_len - 1 - i % maze_len];
+            if (i < maze_pos - speed * 3)
+                maze_paint_ramp(c);
+            else
+                maze_paint_wake(c, (maze_pos - 1 - i) / speed);
+        }
+        if (maze_pos >= maze_len * 2) {
+            maze_phase = MAZE_ERASE;
+            maze_pos = 0;
+        }
+        break;
+    }
+    case MAZE_ERASE:
+        for (int n = cells / 30 + 1; n > 0 && maze_pos < maze_count; n--)
+            maze_paint(maze_order[maze_pos++], 0, 0);
+        if (maze_pos >= maze_count)
+            maze_init();
+        break;
+    }
 }
 
 /* ------------------------------------------------------------------ */
 /* MODO: matrix                                                        */
 /* ------------------------------------------------------------------ */
-typedef struct { int head_fp, speed_fp, len, delay; } Drop;
+typedef struct { int head_fp, speed_fp, len, delay, far; } Drop;
 static Drop drops[MAXW];
 static uint8_t matrix_symbol[MAXH][MAXW];
 
@@ -552,14 +921,16 @@ static int matrix_row(int fixed)
 
 static void drop_reset(Drop *d, int initial)
 {
-    d->len = 7 + (int)RND(19);
-    d->speed_fp = 45 + (int)RND(120); /* 0,18..0,64 filas/frame */
+    /* Dos de cada tres caen al fondo: más tenues, lentas y cortas. */
+    d->far = RND(3) != 0;
+    d->len = d->far ? 5 + (int)RND(10) : 12 + (int)RND(16);
+    d->speed_fp = d->far ? 35 + (int)RND(50) : 90 + (int)RND(110);
     if (initial) {
-        d->head_fp = ((int)RND(H * 3) - H * 2) * 256;
+        d->head_fp = ((int)RND(H * 2) - H) * 256;
         d->delay = (int)RND(12);
     } else {
         d->head_fp = -(d->len + (int)RND(H)) * 256;
-        d->delay = (int)RND(H * 3);
+        d->delay = (int)RND(H * 2);
     }
 }
 
@@ -591,122 +962,19 @@ static void matrix_step(void)
             int yy = head - k;
             if (yy < 0 || yy >= H)
                 continue;
-            if (matrix_symbol[yy][x] == 0 || (k > 0 && RND(1000) < 3))
+            if (matrix_symbol[yy][x] == 0 || (k > 0 && RND(1000) < 6))
                 matrix_symbol[yy][x] = (uint8_t)(1 + RND(16));
 
-            cur_v[yy][x] = (uint8_t)(MATRIX_GLYPH_BASE +
-                                      matrix_symbol[yy][x] - 1);
-            if (k == 0)
-                cur_c[yy][x] = COLOR_MATRIX_BASE + 3; /* cabeza blanca */
-            else if (k <= 2)
-                cur_c[yy][x] = COLOR_MATRIX_BASE + 2;
-            else if (k * 3 < d->len * 2)
-                cur_c[yy][x] = COLOR_MATRIX_BASE + 1;
-            else
-                cur_c[yy][x] = COLOR_MATRIX_BASE;
+            /* Cabeza blanca y estela que se apaga poco a poco. */
+            int tone = k == 0 ? 0 : 1 + k * (MATRIX_TONES - 1) / d->len;
+            if (d->far)
+                tone = MATRIX_TONES - 3 + k * 3 / d->len;
+            plot(x, yy, MATRIX_GLYPH_BASE + matrix_symbol[yy][x] - 1,
+                 COLOR_MATRIX_BASE + tone);
         }
 
         if (head - d->len > H)
             drop_reset(d, 0);
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* MODO: maze — backtracker aleatorio, dibujado mientras se construye */
-/* ------------------------------------------------------------------ */
-#define MAZE_COLS_MAX (MAXW / 2)
-#define MAZE_ROWS_MAX (MAXH / 2)
-#define MAZE_CELLS_MAX (MAZE_COLS_MAX * MAZE_ROWS_MAX)
-
-static uint8_t maze_seen[MAZE_ROWS_MAX][MAZE_COLS_MAX];
-static uint16_t maze_stack_x[MAZE_CELLS_MAX];
-static uint16_t maze_stack_y[MAZE_CELLS_MAX];
-static int maze_cols, maze_rows, maze_top, maze_hue, maze_carved;
-static int maze_done;
-static struct timespec maze_done_at;
-
-static void maze_cell(int x, int y, int links, int color)
-{
-    int mask = 0;
-    if (cur_v[y][x] >= MAZE_GLYPH_BASE &&
-        cur_v[y][x] < MAZE_GLYPH_BASE + 16)
-        mask = cur_v[y][x] - MAZE_GLYPH_BASE;
-    cur_v[y][x] = (uint8_t)(MAZE_GLYPH_BASE + (mask | links));
-    cur_c[y][x] = (uint8_t)color;
-}
-
-static void maze_init(void)
-{
-    clear_current();
-    memset(maze_seen, 0, sizeof maze_seen);
-    maze_cols = (W - 1) / 2;
-    maze_rows = (H - 1) / 2;
-    int sx = (int)RND(maze_cols);
-    int sy = (int)RND(maze_rows);
-    maze_seen[sy][sx] = 1;
-    maze_stack_x[0] = (uint16_t)sx;
-    maze_stack_y[0] = (uint16_t)sy;
-    maze_top = 0;
-    maze_hue = (int)RND(6);
-    maze_carved = 0;
-    maze_done = 0;
-    maze_cell(1 + sx * 2, 1 + sy * 2, 0, maze_hue);
-}
-
-static void maze_step(void)
-{
-    if (maze_top < 0) {
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        if (!maze_done) {
-            maze_done = 1;
-            maze_done_at = now;
-        } else if (now.tv_sec - maze_done_at.tv_sec >= 3) {
-            maze_init();
-        }
-        return;
-    }
-
-    int work = W * H / 240;
-    if (work < 4) work = 4;
-    if (work > 96) work = 96;
-
-    for (int step = 0; step < work && maze_top >= 0; step++) {
-        int cx = maze_stack_x[maze_top];
-        int cy = maze_stack_y[maze_top];
-        int choices[4];
-        int nchoices = 0;
-
-        for (int d = 0; d < 4; d++) {
-            int nx = cx + DX[d], ny = cy + DY[d];
-            if (nx >= 0 && nx < maze_cols && ny >= 0 && ny < maze_rows &&
-                !maze_seen[ny][nx])
-                choices[nchoices++] = d;
-        }
-
-        if (nchoices == 0) {
-            maze_top--;
-            continue;
-        }
-
-        int d = choices[RND(nchoices)];
-        int nx = cx + DX[d], ny = cy + DY[d];
-        int opposite = (d + 2) % 4;
-        int x1 = 1 + cx * 2, y1 = 1 + cy * 2;
-        int x2 = 1 + nx * 2, y2 = 1 + ny * 2;
-        int span = maze_cols * maze_rows / 6;
-        if (span < 1) span = 1;
-        int color = (maze_hue + maze_carved / span) % 6;
-
-        maze_cell(x1, y1, 1 << d, color);
-        maze_cell((x1 + x2) / 2, (y1 + y2) / 2,
-                  (1 << d) | (1 << opposite), color);
-        maze_cell(x2, y2, 1 << opposite, color);
-
-        maze_seen[ny][nx] = 1;
-        maze_stack_x[++maze_top] = (uint16_t)nx;
-        maze_stack_y[maze_top] = (uint16_t)ny;
-        maze_carved++;
     }
 }
 
@@ -863,96 +1131,177 @@ static void life_step(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* MODO: starfield                                                     */
+/* MODO: starfield — viaje entre estrellas, nebulosas y galaxias       */
 /* ------------------------------------------------------------------ */
-typedef struct { float x, y, z, speed; } Star;
-#define NSTARS 320
+typedef struct { float x, y, z; uint8_t tint; } Star;
+#define NSTARS 600
+#define NCLOUDS 6
+#define CLOUD_DUST 320
+typedef struct {
+    float x, y, z, size;
+    float spin, turn; /* giro actual y por frame, en 256 avos de vuelta */
+    float dx[CLOUD_DUST], dy[CLOUD_DUST];
+    uint8_t tint, galaxy;
+} Cloud;
 static Star stars[NSTARS];
+static Cloud clouds[NCLOUDS];
+static int star_count, star_clock;
+static float star_roll, star_cx, star_cy, star_speed;
+
+/* Reparte puntos en el plano visible a distancia 1; y va de -1 a 1. */
+static void star_place(float *x, float *y, float inner)
+{
+    float wide = (float)W / (float)(H * 2);
+    do {
+        *x = rnd_range(-1.3f, 1.3f) * wide;
+        *y = rnd_range(-1.3f, 1.3f);
+    } while (*x * *x + *y * *y < inner * inner);
+}
 
 static void star_spawn(Star *s, int initial)
 {
-    do {
-        s->x = rndf() * 2.0f - 1.0f;
-        s->y = rndf() * 2.0f - 1.0f;
-    } while (s->x * s->x + s->y * s->y < 0.01f);
-    s->z = initial ? 0.12f + rndf() * 0.88f : 1.0f;
-    s->speed = 0.008f + rndf() * 0.012f;
+    star_place(&s->x, &s->y, 0.06f);
+    s->z = initial ? rnd_range(0.1f, 1.0f) : rnd_range(0.85f, 1.0f);
+    /* El color depende de la región: el cielo no es uniforme. */
+    float hue = lut_sin((int)(s->x * 70.0f) + 512) +
+                lut_cos((int)(s->y * 90.0f) + 512) + rnd_range(-0.7f, 0.7f);
+    s->tint = (uint8_t)(hue < -0.5f ? 0 : hue < 0.5f ? 1 : hue < 1.2f ? 2 : 3);
 }
 
-static int star_project(const Star *s, float z, int *x, int *y)
+static void cloud_spawn(Cloud *c, int initial)
 {
-    *x = (int)(s->x / z * (float)W * 0.34f + (float)W * 0.5f);
-    *y = (int)(s->y / z * (float)H * 0.42f + (float)H * 0.5f);
-    return *x >= 0 && *x < W && *y >= 0 && *y < H;
-}
-
-static void star_plot(int x, int y, int glyph, int color)
-{
-    if (glyph >= cur_v[y][x]) {
-        cur_v[y][x] = (uint8_t)glyph;
-        cur_c[y][x] = (uint8_t)color;
+    star_place(&c->x, &c->y, 0.25f);
+    c->z = initial ? rnd_range(0.3f, 1.6f) : rnd_range(1.4f, 1.8f);
+    c->tint = (uint8_t)RND(4);
+    c->galaxy = RND(5) < 3;
+    c->spin = rnd_range(0.0f, 256.0f);
+    c->turn = rnd_range(0.4f, 1.0f);
+    float tilt = rnd_range(0.35f, 0.9f), size = rnd_range(0.45f, 0.75f);
+    c->size = size;
+    for (int i = 0; i < CLOUD_DUST; i++) {
+        float r = rndf();
+        if (c->galaxy) {
+            /* Dos brazos en espiral, más densos hacia el núcleo. */
+            float a = r * 190.0f + (i & 1 ? 128.0f : 0.0f) +
+                      rnd_range(-14.0f, 14.0f) + 32.0f;
+            r = r * r * 0.9f + 0.1f * r;
+            c->dx[i] = lerp_sin(a + 64.0f) * r * size;
+            c->dy[i] = lerp_sin(a) * r * size;
+        } else {
+            /* Nube alargada: suma de sorteos, más densa en el centro. */
+            c->dx[i] = (rndf() + rndf() + rndf() - 1.5f) * size * 1.1f;
+            c->dy[i] = (rndf() + rndf() + rndf() - 1.5f) * size * tilt;
+        }
     }
+    if (!c->galaxy)
+        c->turn *= 0.1f;
+}
+
+static int star_project(float x, float y, float z, float roll, int *sx, int *sy)
+{
+    float s = lerp_sin(roll), c = lerp_sin(roll + 64.0f);
+    float scale = (float)H * 0.5f / z;
+    *sx = (int)(star_cx + (x * c - y * s) * scale * 2.0f + 1000.0f) - 1000;
+    *sy = (int)(star_cy + (x * s + y * c) * scale + 1000.0f) - 1000;
+    return *sx >= 0 && *sx < W && *sy >= 0 && *sy < H;
+}
+
+static void cloud_draw(const Cloud *c)
+{
+    float s = lerp_sin(c->spin), k = lerp_sin(c->spin + 64.0f);
+    float flat = c->galaxy ? 0.5f : 1.0f;
+    int far = c->z > 1.1f ? 2 : c->z > 0.6f ? 1 : 0;
+    /* De lejos basta una parte del polvo; si no, se apelmaza. */
+    float radius = c->size * (float)H * 0.5f / c->z;
+    int dust = clampi((int)(radius * radius * 1.6f), 10, CLOUD_DUST);
+    if (c->z < 0.36f) /* se disipa al atravesarla */
+        dust = (int)((float)dust * (c->z - 0.12f) / 0.24f);
+    for (int i = 0; i < dust; i++) {
+        float dx = c->dx[i] * k - c->dy[i] * s;
+        float dy = (c->dx[i] * s + c->dy[i] * k) * flat;
+        int x, y;
+        if (!star_project(c->x + dx, c->y + dy, c->z, star_roll, &x, &y))
+            continue;
+        /* Donde se acumula polvo, el glifo gana cuerpo y brillo. */
+        int level = cur_v[y][x] >= STAR_GLYPH_BASE &&
+                    cur_v[y][x] < STAR_GLYPH_BASE + STAR_DUST
+                    ? cur_v[y][x] - STAR_GLYPH_BASE + 1 : 0;
+        level = clampi(level, 0, STAR_DUST - 1);
+        int tone = clampi(4 - level + (level ? far - 1 : 0), 0, STAR_TONES - 1);
+        plot(x, y, STAR_GLYPH_BASE + level,
+             COLOR_STAR_BASE + c->tint * STAR_TONES + tone);
+    }
+}
+
+static void star_draw(const Star *s, float stretch, float roll_step)
+{
+    int hx, hy, tx, ty;
+    if (!star_project(s->x, s->y, s->z, star_roll, &hx, &hy))
+        return;
+    int color = COLOR_STAR_BASE + s->tint * STAR_TONES;
+    float tail_z = s->z + star_speed * stretch;
+    star_project(s->x, s->y, tail_z, star_roll - roll_step * stretch, &tx, &ty);
+    int dx = hx - tx, dy = hy - ty, adx = abs(dx), ady = abs(dy);
+    int steps = adx > ady ? adx : ady;
+    int near = s->z < 0.25f ? 0 : s->z < 0.45f ? 1 : s->z < 0.7f ? 2 : 3;
+    if (steps > 1) {
+        int trail = adx >= ady * 4 ? 0 : ady >= adx * 2 ? 1
+                    : (dx >= 0) == (dy >= 0) ? 2 : 3;
+        for (int j = 0; j < steps; j++) {
+            int tone = near / 2 + 1 + (steps - 1 - j) * 3 / steps;
+            plot(tx + dx * j / steps, ty + dy * j / steps,
+                 STAR_GLYPH_BASE + STAR_DUST + trail,
+                 color + clampi(tone, 0, STAR_TONES - 1));
+        }
+    }
+    /* Las cercanas titilan. */
+    int twinkle = near < 2 && (star_clock + (int)(s->x * 97.0f)) % 23 == 0;
+    plot(hx, hy, STAR_GLYPH_BASE + STAR_DUST + 4 + near,
+         color + clampi(near + twinkle * 2, 0, STAR_TONES - 1));
 }
 
 static void starfield_init(void)
 {
-    for (int i = 0; i < NSTARS; i++)
+    star_count = clampi(W * H / 32, 30, NSTARS);
+    star_clock = (int)RND(256);
+    star_roll = 0.0f;
+    for (int i = 0; i < star_count; i++)
         star_spawn(&stars[i], 1);
+    for (int i = 0; i < NCLOUDS; i++)
+        cloud_spawn(&clouds[i], 1);
 }
 
 static void starfield_step(void)
 {
-    for (int i = 0; i < NSTARS; i++) {
+    /* Crucero tranquilo con un salto cada 25 s: acelera, corre y frena. */
+    int t = ++star_clock % 300;
+    float warp = t < 200 ? 0.0f : t < 240 ? (float)(t - 200) / 40.0f
+                 : t < 280 ? 1.0f : (float)(300 - t) / 20.0f;
+    star_speed = 0.0045f + warp * warp * 0.030f;
+    float roll_step = lerp_sin((float)(star_clock % 1024) * 0.25f) * 0.25f;
+    star_roll += roll_step;
+    star_roll += star_roll < 0.0f ? 256.0f : star_roll >= 256.0f ? -256.0f : 0.0f;
+    star_cx = (float)W * (0.5f + 0.10f * lerp_sin((float)(star_clock % 1280) * 0.2f));
+    star_cy = (float)H * (0.5f + 0.12f * lerp_sin((float)(star_clock % 1024) * 0.25f));
+
+    for (int i = 0; i < NCLOUDS; i++) {
+        Cloud *c = &clouds[i];
+        c->z -= star_speed;
+        c->spin += c->turn;
+        if (c->spin >= 256.0f)
+            c->spin -= 256.0f;
+        if (c->z < 0.12f)
+            cloud_spawn(c, 0);
+        cloud_draw(c);
+    }
+    for (int i = 0; i < star_count; i++) {
         Star *s = &stars[i];
-        s->z -= s->speed;
-        if (s->z <= 0.04f) {
+        int x, y;
+        s->z -= star_speed;
+        if (s->z < 0.05f ||
+            !star_project(s->x, s->y, s->z + star_speed * 3.0f, star_roll, &x, &y))
             star_spawn(s, 0);
-            continue;
-        }
-
-        int hx, hy;
-        if (!star_project(s, s->z, &hx, &hy)) {
-            star_spawn(s, 0);
-            continue;
-        }
-
-        float tail_z = s->z + s->speed * 4.0f;
-        if (tail_z > 1.2f) tail_z = 1.2f;
-        int tx, ty;
-        if (!star_project(s, tail_z, &tx, &ty)) {
-            tx = hx;
-            ty = hy;
-        }
-
-        int dx = hx - tx, dy = hy - ty;
-        int steps = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
-        int start = steps > 7 ? steps - 7 : 0;
-        if (steps <= 1 || s->z > 0.62f) {
-            int head = s->z < 0.45f ? STAR_GLYPH_BASE + 5 : STAR_GLYPH_BASE + 4;
-            int head_color = s->z < 0.28f ? COLOR_STAR_BRIGHT : COLOR_STAR_DIM;
-            star_plot(hx, hy, head, head_color);
-            continue;
-        }
-
-        int adx = abs(dx), ady = abs(dy);
-        int trail;
-        if (adx >= ady * 2)
-            trail = STAR_GLYPH_BASE;
-        else if (ady >= adx * 2)
-            trail = STAR_GLYPH_BASE + 1;
-        else if ((dx >= 0) == (dy >= 0))
-            trail = STAR_GLYPH_BASE + 2;
-        else
-            trail = STAR_GLYPH_BASE + 3;
-        int trail_color = s->z < 0.18f ? COLOR_STAR_BRIGHT : COLOR_STAR_DIM;
-        for (int j = start; j < steps; j++) {
-            int x = tx + dx * j / steps;
-            int y = ty + dy * j / steps;
-            star_plot(x, y, trail, trail_color);
-        }
-        int head = s->z < 0.45f ? STAR_GLYPH_BASE + 5 : STAR_GLYPH_BASE + 4;
-        int head_color = s->z < 0.28f ? COLOR_STAR_BRIGHT : COLOR_STAR_DIM;
-        star_plot(hx, hy, head, head_color);
+        star_draw(s, 3.0f + warp * 5.0f, roll_step);
     }
 }
 
@@ -1028,71 +1377,6 @@ static void fire_step(void)
             cur_c[y][x] = (uint8_t)(COLOR_FIRE_BASE + h);
         }
     }
-}
-
-/* ------------------------------------------------------------------ */
-/* Trigonometría y raíz sin -lm (fireworks, boids, torus)              */
-/* ------------------------------------------------------------------ */
-static float sin_lut[256]; /* vuelta completa = 256 unidades */
-
-static void trig_init(void)
-{
-    for (int i = 0; i <= 64; i++) {
-        float x = (float)i * (3.14159265f / 128.0f), x2 = x * x;
-        float s = x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f *
-                  (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f))));
-        sin_lut[i] = s;
-        sin_lut[128 - i] = s;
-        sin_lut[128 + i] = -s;
-        sin_lut[(256 - i) & 255] = -s;
-    }
-}
-
-static inline float lut_sin(int a) { return sin_lut[a & 255]; }
-static inline float lut_cos(int a) { return sin_lut[(a + 64) & 255]; }
-
-/* Interpolado, para ángulos que no caen en una entrada de la tabla. */
-static float lerp_sin(float a)
-{
-    int i = (int)a;
-    float f = a - (float)i;
-    return lut_sin(i) * (1.0f - f) + lut_sin(i + 1) * f;
-}
-
-/* Semilla por exponente + 2 pasos de Newton: precisa en todo el rango,
- * también cerca de cero, donde partir de x/2 no converge a tiempo. */
-static float fast_sqrt(float x)
-{
-    if (x <= 0.0f)
-        return 0.0f;
-    uint32_t bits;
-    memcpy(&bits, &x, sizeof bits);
-    bits = 0x1FBD1DF5u + (bits >> 1);
-    float r;
-    memcpy(&r, &bits, sizeof r);
-    r = 0.5f * (r + x / r);
-    return 0.5f * (r + x / r);
-}
-
-static float rnd_range(float lo, float hi) { return lo + rndf() * (hi - lo); }
-
-static int clampi(int v, int lo, int hi)
-{
-    return v < lo ? lo : v > hi ? hi : v;
-}
-
-static float clampf(float v, float lo, float hi)
-{
-    return v < lo ? lo : v > hi ? hi : v;
-}
-
-/* Escribe una celda si cae dentro de la pantalla. */
-static void plot(int x, int y, int glyph, int color)
-{
-    if (x < 0 || x >= W || y < 0 || y >= H)
-        return;
-    cur_v[y][x] = (uint8_t)glyph;
-    cur_c[y][x] = (uint8_t)color;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2369,9 +2653,9 @@ int main(int argc, char **argv)
             }
         }
 
-        /* pipes, maze y ant construyen sobre un lienzo persistente; el
-         * resto genera un frame completo desde cero. */
-        if (active != M_PIPES && active != M_MAZE && active != M_ANT)
+        /* maze y ant construyen sobre un lienzo persistente; el resto
+         * genera un frame completo desde cero. */
+        if (active != M_MAZE && active != M_ANT)
             clear_current();
         mode_step(active);
         render();

@@ -66,11 +66,11 @@ that opens your terminal with `termsaver` in fullscreen.
 
 | Mode        | What it draws                                              |
 |-------------|------------------------------------------------------------|
-| `pipes`     | Persistent pipes with turns, crossings, and color          |
-| `matrix`    | Hexadecimal rain with variable speed and luminance         |
-| `maze`      | A perfect maze generated live on screen                    |
+| `pipes`     | Glowing tubes that grow, cross over each other, and drain  |
+| `matrix`    | Hexadecimal rain in two depths with fading trails          |
+| `maze`      | A maze carved live, flooded with color, and then solved    |
 | `life`      | Toroidal Game of Life with age, trails, and reseeding      |
-| `starfield` | Star warp with perspective and radial trails               |
+| `starfield` | A trip past galaxies and nebulae, with jumps to warp speed |
 | `fire`      | Doom fire with a thermal palette, wind, and embers         |
 | `fireworks` | Rockets that burst into fading sparks with gravity         |
 | `rain`      | Rain with depth layers and ripples on impact               |
@@ -99,7 +99,8 @@ that opens your terminal with `termsaver` in fullscreen.
 - **CPU budget**: the program measures its own CPU time per frame and
   stretches the pause between frames to stay below **0.5% of one core**, in
   every mode and at any terminal size. On very large terminals the heaviest
-  modes (`life`, `fire`, `torus`, `slime`) slow down instead of using more CPU.
+  modes (`life`, `starfield`, `fire`, `torus`, `slime`) slow down instead of
+  using more CPU.
 - **Diff-based renderer**: double-buffered `(value, color)` cells; each
   frame writes only the cells that look different, and moves the cursor only
   when it is not already in place. On stable scenes, output bandwidth
